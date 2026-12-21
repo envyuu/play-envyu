@@ -13,10 +13,11 @@ def check(c, m):
     if not c: fails += 1; print('  FEHLER', m)
     else: print('  ok   ', m)
 ED = 0x20024000; UI = 0x20024400; S8 = 0x20024800; SEQ = 0x20025000; SCR = 0x20028000; SEL = 0x1FFF450C; SL = 0x1FFF9800; T = 1
-BUF = 0x20029000; DEFSTEP = 0x2002A000
+BUF = 0x2002B000; DEFSTEP = 0x2002BA00   # 15.12.: hinter dem Heap von Disp (der DS-Zustand ist gewachsen, die Widget-Tabelle lag auf DEFSTEP)
 def main():
     nm = syms(); img = load_ppf(sys.argv[1]); d = Disp(img, True, nm); e = d.e
-    e.heap = max(e.heap, 0x2002B000)   # 045: Heap hinter die festen Testobjekte (SCR 0x20028000, BUF, DEFSTEP); sv_x_t ist groesser geworden
+    assert e.heap <= BUF, hex(e.heap)
+    e.heap = 0x2002BB00   # 045: Heap hinter die festen Testobjekte (SCR 0x20028000, BUF, DEFSTEP); sv_x_t ist groesser geworden
     frames = 88200; sig = np.zeros(frames)
     for k in range(16):
         s0 = k * frames // 16; n = frames // 16; sig[s0:s0 + n] = np.exp(-np.arange(n) / 1200) * np.sin(np.arange(n) * 0.05)
@@ -39,7 +40,7 @@ def main():
     # Auswahl wie am Geraet: Spur gewaehlt, Mehrfach-Zaehler gesetzt
     e.w32(SEL + 4, BUF); e.w32(BUF + 0x800, 1); e.w32(SEL + 0xC, 1 << T); e.w32(SEL + 0x7C, DEFSTEP); e.w32(SEL + 0x5C, 0)
     e.uc.mem_write(SEL + 0x84, b'\x00'); e.w32(SEL + 0x130, 0x1FFF7918); e.w32(SEL + 0x60, ARGS + 0x400); e.w32(ARGS + 0x400, VIEW)
-    MVT = 0x20029F00; e.w32(SEL + 0x64, MVT - 0x40); e.w32(MVT - 0x40, MVT); e.w32(MVT + 8, 0xFFE91); e.stub(0xFFE90, ret=0)
+    MVT = 0x2002B900; e.w32(SEL + 0x64, MVT - 0x40); e.w32(MVT - 0x40, MVT); e.w32(MVT + 8, 0xFFE91); e.stub(0xFFE90, ret=0)
     e.w32(0x20000D7C, 100000)
     e.w32(SL + 0xAC + 4 * T, d.rig.node)
     off = struct.unpack('<22B', bytes(e.uc.mem_read(0x20019DC4, 22)))
@@ -50,8 +51,10 @@ def main():
             e.call(nm['wv_poll'] | 1)
             if e.r32(WV + 0x0C) == 0: break
         d.pump(); return d.eve.frames[-1]
-    def envp(fr):
-        p = fr[66:182, 8:312]; return int(((p[:, :, 0] == 0x9A) & (p[:, :, 1] == 0x9A) & (p[:, :, 2] == 0x9A)).sum())
+    base = [None]
+    def envp(fr):                                          # 13.12.: Huelle = Abweichung gegen das Bild mit Attack/Decay 0 (Waveform-Feld y 106…225)
+        if base[0] is None: base[0] = fr; return 0
+        return int((np.abs(fr[106:226, 8:312].astype(int) - base[0][106:226, 8:312].astype(int)).max(axis=2) > 30).sum())
     def knob(k, dl=1): e.call(0x2A71D if False else nm['sv_knob_hook'] | 1, UI, k, dl & 0xFFFFFFFF)
     # GEMELDET (035): Pad, bevor ein Step beruehrt oder die Spur gespielt wurde: genau der Slice, nicht das ganze Sample
     kbplay = []; e.stub(0x23334, cb=lambda _: kbplay.append(1))
@@ -97,10 +100,10 @@ def main():
     e.call(nm['sv_kb_hook'] | 1, ED, 1, kp + 1, 0); y = [v for b in render(d.rig, 6) for v in b]; z = x[-1:] + y
     check(max(abs(z[i + 1] - z[i]) for i in range(len(z) - 1)) <= full * 0.08, 'neues Pad schneidet den alten Slice ohne Kante')
     e.call(nm['sv_kb_hook'] | 1, ED, 1, kp + 1, 1); render(d.rig, 60)
-    # 038: Play-Marker im Bild (Gelb 0xFFD64D), echter Render-Pfad
+    # 038: Play-Marker im Bild (13.12.: Rot 0xE0000C, neuer Stil), echter Render-Pfad
     ms = e.r32(0x20000D7C)
     def marker(fr):
-        row = fr[70, 8:312]; xs = [i for i in range(304) if tuple(row[i]) == (0xFF, 0xD6, 0x4D)]
+        row = fr[150, 8:312].astype(int); xs = [i for i in range(304) if row[i][0] >= 0xC0 and row[i][1] < 0x30 and row[i][2] < 0x40]   # 13.12.: Lesekopf rot 1 px in der Waveform (y 106…225)
         return xs[0] if xs else None
     f0 = tick(); check(marker(f0) is None, 'kein Marker, solange nichts spielt')
     e.call(nm['sv_kb_hook'] | 1, ED, 1, kp, 0)

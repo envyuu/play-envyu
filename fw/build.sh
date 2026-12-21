@@ -10,6 +10,7 @@ cd "$(dirname "$0")"
 R=..
 OUT=PolyendPlay_v1.6.0_mod.ppf
 CF="-mcpu=cortex-m4 -mthumb -Os -ffunction-sections -fdata-sections -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -nostdlib -fno-exceptions -fno-unwind-tables -Wall -Wextra -Wno-type-limits"
+[ "${GRANULAR:-1}" = 1 ] && CF="$CF -DWITH_GRANULAR"   # 0.3: Granular wieder an (045 ausgeblendet); GRANULAR=0 ./build.sh = ohne
 arm-none-eabi-gcc $CF -c fx.c -o fx.o
 arm-none-eabi-gcc $CF -c usbup.c -o usbup.o
 arm-none-eabi-gcc $CF -c usbaudio.c -o usbaudio.o
@@ -25,27 +26,54 @@ arm-none-eabi-gcc $CF -c slview.c -o slview.o        # Patch 026 (View-Slicer)
 arm-none-eabi-gcc $CF -c wave.c -o wave.o
 arm-none-eabi-gcc $CF -c tap.c -o tap.o            # Patch 045 (Tap Tempo)
 arm-none-eabi-gcc $CF -c hdr.c -o hdr.o            # Patch 045 (Kopfzeile: Engine der Spur)
-arm-none-eabi-gcc $CF -c guard.c -o guard.o        # 13.11.: Sicherheitsnetz (Kopfblock)
+arm-none-eabi-gcc $CF $GUARD_DEFS -c guard.c -o guard.o        # 13.11.: Sicherheitsnetz (Kopfblock)
 arm-none-eabi-gcc $CF -c pf.c -o pf.o              # 045 (12.11.): Perform behaelt die Spurauswahl
 arm-none-eabi-gcc $CF -c cb.c -o cb.o              # Patch 045 (Color Mode)
 arm-none-eabi-gcc $CF -c tapw.c -o tapw.o          # Patch 045 (Tempo-Anzeige, feste Ziffernfelder)
 arm-none-eabi-gcc $CF -c boot.c -o boot.o          # 046 (14.11.): envyu-Startbild + About
 MK=""; if [ -n "$MARKER" ]; then arm-none-eabi-gcc $CF -c marker.c -o marker.o; MK="marker.o -u BL_MARKER"; fi   # nur Test: 8 KB Muster (Bootloader > 0xC0000)
 arm-none-eabi-gcc $CF -c lrec.c -o lrec.o          # Patch 023
-arm-none-eabi-ld --gc-sections -u sn_guard -u SN_HDR -u SN_VENEERS -u NIS_LIST -u AUD_LIST -u rz_value_bake -u rz_value_prev -u rz_bake -u UI_DESC_IN -u arp_chord_hook -u arp_init -u audio_tap -u cb_pixel -u bs_boot -u ld_create -u ab_init -u din_send_hook -u ep_hook -u gr_cfg -u gr_set_playing -u gr_state -u gr_update -u hdr_hook -u pf_reset_keep -u pf_reset_keep_enter -u pf_trigger_hook -u pf_poll -u rz_pad_draw -u rz_poll -u loop_hook -u lr_button_hook -u lr_poll -u mt_fx_hook -u mt_trk_hook -u nis_gen_entry -u nis_name_copy -u rec_capture -u rec_silence -u um_rec_wait -u um_rec_pause -u rec_init -u rec_poll -u rec_request -u setup_hook -u sl_begin -u sl_build -u sl_format -u sl_init -u sl_kind_apply -u sl_load_hook -u sl_new_hook -u sl_param_hook -u sl_play_hook -u sl_reset -u sl_save_hook -u sl_transport -u sv_assign_sample -u sv_cfg_get -u sv_cfg_set -u sv_chg_hook -u sv_enc_hook -u sv_grid_hook -u sv_kb_hook -u sv_knob_hook -u sv_led_hook -u sv_poll -u sv_touch_hook -u tick_hook -u tt_menu_draw -u tt_poll -u tw_set -u ua_cfg_desc -u ui_cb_hook -u ui_in_build -u ui_send_hook -u um_build -u um_menu_hook -u um_poll -u usb_send_hook -u usbinit_hook -u wv_kb -u wv_poll -u wv_touched_param -u wv_view_hook -T link.ld guard.o fx.o usbup.o usbaudio.o multitrack.o arp.o usbmenu.o nis.o slicer.o granular.o usbin.o usbrec.o slview.o wave.o lrec.o tap.o hdr.o pf.o cb.o tapw.o boot.o $MK -o fx.elf
-arm-none-eabi-objcopy -O binary fx.elf fx.bin
-if arm-none-eabi-objdump -h guard.o fx.o usbup.o usbaudio.o multitrack.o arp.o usbmenu.o nis.o slicer.o granular.o usbin.o usbrec.o slview.o wave.o lrec.o tap.o hdr.o pf.o cb.o tapw.o | grep -E ' \.(data|bss) ' | awk '$3!="00000000"' | grep -q .; then echo "FEHLER: .data/.bss belegt"; exit 1; fi
+arm-none-eabi-gcc $CF -c nm.c -o nm.o              # 053: Norns Mode (aus 048)
+arm-none-eabi-gcc $CF -c lfo.c -o lfo.o            # 055: LFO (aus 047, ausgebaut)
+arm-none-eabi-gcc $CF -c fixed.c -o fixed.o        # 056: Engine Fixed (ein Sample pro Spur)
+arm-none-eabi-gcc $CF -c grpage.c -o grpage.o      # 0.3: Granular-Seite
+arm-none-eabi-gcc $CF -c pairpage.c -o pairpage.o  # 0.3 (11.12.): Paarseite (Zwei-Parameter-Seite der Firmware im neuen Stil)
+# arm-none-eabi-gcc $CF -c mainpage.c -o mainpage.o  # 0.3: Hauptseite – 10.12. AUS (Nutzer: Reiter-Konzept verworfen, neues Konzept nach Bestandsaufnahme)
+# 052: DS-Drum-Synth im ext-Bereich (FPU, softfp-ABI → linkbar mit den Soft-Float-Objekten); Kern -O2 (Audio)
+DSD=.
+CFDS="$(echo $CF | sed 's/-Os/-O2/') -mfloat-abi=softfp -mfpu=fpv4-sp-d16 -fno-math-errno -fsingle-precision-constant"
+arm-none-eabi-gcc $CFDS -c filter.c -o filter.o   # 0.3 (11.12.): Filtertypen je Spur (Gleitkomma)
+arm-none-eabi-gcc $CFDS -c $DSD/ds.c -o ds.o
+arm-none-eabi-gcc $CF -mfloat-abi=softfp -mfpu=fpv4-sp-d16 -fno-math-errno -fsingle-precision-constant -c $DSD/ds_play.c -o ds_play.o
+arm-none-eabi-gcc $CF -c dsfw.c -o dsfw.o
+arm-none-eabi-gcc $CF -c ext_load.c -o ext_load.o  # 052: ext-Lader
+arm-none-eabi-gcc $CF -c ext_hdr.c -o ext_hdr.o
+arm-none-eabi-gcc $CF -c loopx.c -o loopx.o        # 052: Schleifen-Arbeit der Funktionen (ext)
+arm-none-eabi-gcc $CF -c cpu.c -o cpu.o            # 0.3 F22: Audio-Last in der Kopfzeile (ext)
+arm-none-eabi-gcc $CF -c mtab.c -o mtab.o          # 0.3 F10: Reiter im Hauptmenue (ext)
+arm-none-eabi-gcc $CF -mfloat-abi=softfp -mfpu=fpv4-sp-d16 -fno-math-errno -fsingle-precision-constant -c $DSD/ds_edit.c -o ds_edit.o   # 052: DS-Seite
+arm-none-eabi-gcc $CF -mfloat-abi=softfp -mfpu=fpv4-sp-d16 -fno-math-errno -fsingle-precision-constant -c dssave.c -o dssave.o   # 052: Save as new
+arm-none-eabi-gcc $CF -c projsafe.c -o projsafe.o   # 20.12.: Projekt laden/speichern ohne Verlust bei knappem Heap (ext)
+EXTO="ds.o ds_play.o ds_edit.o dsfw.o ext_load.o ext_hdr.o loopx.o cpu.o mtab.o dssave.o nm.o lfo.o fixed.o grpage.o pairpage.o filter.o projsafe.o"
+arm-none-eabi-ld --gc-sections -u sn_guard -u SN_HDR -u SN_VENEERS -u NIS_LIST -u AUD_LIST -u rz_value_bake -u rz_value_prev -u rz_bake -u UI_DESC_IN -u arp_chord_hook -u arp_init -u audio_tap -u cb_pixel -u bs_boot -u ld_create -u nm_pad_hook -u nm_midi_hook -u nm_footer_hook -u fx_poll -u fx_menu -u fx_menu_applied -u fx_enter -u lfo_read -u lfo_trig_value -u lfo_mix_value -u lfo_mix_gains -u lfo_node -u lfo_rate_fac -u ab_init -u din_send_hook -u ep_hook -u gr_cfg -u gr_set_playing -u gr_state -u gr_update -u hdr_hook -u pf_reset_keep -u pf_reset_keep_enter -u pf_trigger_hook -u pf_poll -u rz_pad_draw -u rz_poll -u loop_boot -u loop_ext -u lr_button_hook -u lr_poll -u mt_fx_hook -u mt_trk_hook -u nis_gen_entry -u nis_name_copy -u rec_capture -u rec_silence -u um_rec_wait -u um_rec_pause -u rec_init -u rec_poll -u rec_request -u setup_hook -u sl_begin -u sl_build -u sl_format -u sl_init -u sl_kind_apply -u sl_load_hook -u sl_new_hook -u sl_param_hook -u sl_play_hook -u sl_reset -u sl_save_hook -u ds_same_hook -u ds_samples_menu -u ds_unused_hook -u pj_exists -u pj_save_sync -u pj_load_sync -u pj_pat_read -u sl_transport -u sv_assign_sample -u sv_cfg_get -u sv_cfg_set -u sv_chg_hook -u sv_enc_hook -u sv_grid_hook -u sv_kb_hook -u sv_knob_hook -u sv_led_hook -u sv_poll -u sv_touch_hook -u tick_hook -u tt_menu_draw -u tt_poll -u tw_set -u ua_cfg_desc -u ui_cb_hook -u ui_in_build -u ui_send_hook -u um_build -u um_menu_hook -u um_poll -u usb_send_hook -u usbinit_hook -u usbinit_boot -u wv_kb -u wv_poll -u wv_steps -u wv_touched_param -u wv_view_hook -u rz_view_hook -u fp_view_hook -u flt_proc -u EXT_HDR -u EXT_EXPECT -T link.ld guard.o fx.o usbup.o usbaudio.o multitrack.o arp.o usbmenu.o nis.o slicer.o granular.o usbin.o usbrec.o slview.o wave.o lrec.o tap.o hdr.o pf.o cb.o tapw.o boot.o $EXTO $MK -o fx.elf
+arm-none-eabi-objcopy -O binary -R .ext fx.elf fx.bin
+arm-none-eabi-objcopy -O binary -j .ext fx.elf ext.bin      # 052: Anhang (ab 0xC3000)
+if arm-none-eabi-objdump -h guard.o fx.o usbup.o usbaudio.o multitrack.o arp.o usbmenu.o nis.o slicer.o granular.o usbin.o usbrec.o slview.o wave.o lrec.o tap.o hdr.o pf.o cb.o tapw.o $EXTO | grep -E ' \.(data|bss) ' | awk '$3!="00000000"' | grep -q .; then echo "FEHLER: .data/.bss belegt"; exit 1; fi
 # schwache Symbole (rec_request/rec_status aus Patch 024) duerfen fehlen → 0
 if arm-none-eabi-nm -u fx.elf | grep -v ' w ' | grep -q .; then echo "FEHLER: unaufgeloeste Symbole:"; arm-none-eabi-nm -u fx.elf; exit 1; fi
 # keine Bibliotheksaufrufe (memcpy/memset/__aeabi_*) im eigenen Code
 if arm-none-eabi-objdump -d fx.elf | grep -E 'bl\s.*<(mem|__aeabi|__gnu)' | grep -q .; then echo "FEHLER: Bibliotheksaufruf im Patch-Code"; exit 1; fi
 sym() { arm-none-eabi-nm fx.elf | awk -v s="$1" '$3==s{print $1}'; }
+# 052: ext-Image polstern, Kopf schreiben, Erwartung (Länge/CRC) ins Hauptbild – VOR veneer.py (Sicherheitsnetz-CRC)
+python3 -I ext_pack.py image ext.bin fx.bin $(sym EXT_EXPECT)
+# Aufrufe aus dem Hauptbild in den ext-Bereich nur aus dsfw.c (dort durch DSP geschützt)
+python3 -I ext_calls.py fx.elf
 le32() { python3 -I -c "import sys;print(int(sys.argv[1],16).to_bytes(4,'little').hex())" "$1"; }
 le16() { python3 -I -c "import sys;print(int(sys.argv[1],0).to_bytes(2,'little').hex())" "$1"; }
 expect() { python3 -I -c "import sys;d=open(sys.argv[1],'rb').read();a=int(sys.argv[2],16);h=sys.argv[3];assert d[a:a+len(h)//2].hex()==h,(sys.argv[2],d[a:a+len(h)//2].hex())" $R/stock/firmware.bin "$1" "$2"; }
 
 # ---- Patch 011 (unveraendert) ----
-USB=$(printf '%x' $((0x$(sym usb_send_hook)|1))); DIN=$(printf '%x' $((0x$(sym din_send_hook)|1))); TICK=$(sym tick_hook); LOOP=$(sym loop_hook)
+USB=$(printf '%x' $((0x$(sym usb_send_hook)|1))); DIN=$(printf '%x' $((0x$(sym din_send_hook)|1))); TICK=$(sym tick_hook); LOOP=$(sym loop_boot)   # 052: Hauptschleife direkt (ohne Weiche) in den Kopf
 ARGS="9ad40=$(le32 $USB) 9aa8c=$(le32 $DIN)"
 for a in 46ffe 47010 47054; do ARGS="$ARGS $a=$(python3 -I $R/tools/thumb_bl.py $a $TICK)"; done
 expect bd70 f7f7d4fc
@@ -62,7 +90,7 @@ for k in $(seq 0 15); do
 done
 
 # ---- Patch 012: USB-Audio (Deskriptor in 015 laenger und an anderer RAM-Adresse) ----
-TAP=$(printf '%x' $((0x$(sym audio_tap)|1))); UINIT=$(sym usbinit_hook); EPH=$(sym ep_hook); SETH=$(sym setup_hook)
+TAP=$(printf '%x' $((0x$(sym audio_tap)|1))); UINIT=$(sym usbinit_boot); EPH=$(sym ep_hook); SETH=$(sym setup_hook)   # 054: UINIT = usbinit_boot (Kopf prüft selbst, läuft vor sn_guard)
 DESC_LEN=390                          # 049: 365 → 390
 DESC_RAM=1fffd4a0                     # 049: D4C0 → D4A0
 expect bd58 19ba0000                  # setup(): Literal audio_callback 0xBA19 → audio_tap
@@ -134,6 +162,16 @@ expect 1dff4 fff71afe                 # FUN_0001def0 (Projekt speichern): bl Sam
 expect 41a92 dcf7e9fb                 # Project_createNew: bl FUN_0001e268(ps) → sl_new_hook
 expect a99d4 e55a0400                 # vtable Engine 0xA99B4 +0x20: setPlaying 0x45AE5 → sl_play_hook
 ARGS="$ARGS 1e0d2=$(python3 -I $R/tools/thumb_bl.py 1e0d2 $SLL) 1e206=$(python3 -I $R/tools/thumb_bl.py 1e206 $SLL)"
+expect 33cdc fff792fe                 # 16.12.: Menue Samples, letzter Eintrag "Delete Unused Samples" (bl 0x33A04) → ds_samples_menu
+expect 32f80 ebf7dcfa                 # 16.12.: "Delete Unused Samples": bl 0x1E53C → ds_unused_hook
+ARGS="$ARGS 33cdc=$(python3 -I $R/tools/thumb_bl.py 33cdc $(sym ds_samples_menu)) 32f80=$(python3 -I $R/tools/thumb_bl.py 32f80 $(sym ds_unused_hook))"
+expect 9ae78 c5780000                 # 15.12.: vtable Dateisystem 0x9AE48 +0x30: "gleiche Datei?" 0x78C5 → ds_same_hook (DS-Kopf zaehlt mit)
+ARGS="$ARGS 9ae78=$(le32 $(printf '%x' $((0x$(sym ds_same_hook)|1))))"
+expect 9ae4c b1770000                 # 20.12. projsafe.c: vtable Dateisystem +4 "Datei da?" 0x77B1 → pj_exists
+expect 1dfd0 fff748f9                 # FUN_0001def0 (speichern): bl 0x1D264 → pj_save_sync
+expect 1e116 fff7a5f8                 # FUN_0001e044 (laden): bl 0x1D264 → pj_load_sync
+expect 1e3e0 fef7fafb                 # FUN_0001e31c (unbenutzte Samples): bl 0x1CBD8 → pj_pat_read
+ARGS="$ARGS 9ae4c=$(le32 $(printf '%x' $((0x$(sym pj_exists)|1)))) 1dfd0=$(python3 -I $R/tools/thumb_bl.py 1dfd0 $(sym pj_save_sync)) 1e116=$(python3 -I $R/tools/thumb_bl.py 1e116 $(sym pj_load_sync)) 1e3e0=$(python3 -I $R/tools/thumb_bl.py 1e3e0 $(sym pj_pat_read))"
 ARGS="$ARGS 1dff4=$(python3 -I $R/tools/thumb_bl.py 1dff4 $SLS) 41a92=$(python3 -I $R/tools/thumb_bl.py 41a92 $SLN)"
 ARGS="$ARGS a99d4=$(le32 $(printf '%x' $((0x$SLPL|1))))"
 echo "sl_load_hook=$SLL sl_save_hook=$SLS sl_new_hook=$SLN sl_play_hook=$SLPL rec_poll=$(sym rec_poll) usbrec.o=$(arm-none-eabi-size -B usbrec.o | awk 'NR==2{print $1+$2}') Byte"
@@ -143,6 +181,11 @@ echo "sl_init=$(sym sl_init) sl_param_hook=$SLP sl_begin=$SLB gr_update=$GRU sli
 WVH=$(sym wv_view_hook)
 expect 2fec8 fff750fa                 # FUN_0002FD54 (Step-Parameter-Seite): bl FUN_0002F36C (Seite fuellen) → wv_view_hook
 ARGS="$ARGS 2fec8=$(python3 -I $R/tools/thumb_bl.py 2fec8 $WVH)"
+# 0.3 (11.12.): Randomize-Seite als Liste, Filtertypen je Spur
+expect 38e24 f6f7a2fa                 # FUN_00038D74 (Randomize-Anzeige): bl FUN_0002F36C (Seite fuellen) → rz_view_hook
+expect 20664 0ef082fe                 # FUN_000204D4 (Funktions-Popup PerformParams): bl FUN_0002F36C → fp_view_hook
+expect 17918 fff7fcfd                 # FUN_000177E4 (Filter-Update je Block): bl FUN_00017514 (SVF) → flt_proc
+ARGS="$ARGS 20664=$(python3 -I $R/tools/thumb_bl.py 20664 $(sym fp_view_hook)) 38e24=$(python3 -I $R/tools/thumb_bl.py 38e24 $(sym rz_view_hook)) 17918=$(python3 -I $R/tools/thumb_bl.py 17918 $(sym flt_proc))"
 LRB=$(sym lr_button_hook)
 expect a015c 75a70200                 # vtable UI-Objekt 0xA0158 [1]: Tasten-Verteiler FUN_0002A774 → lr_button_hook
 ARGS="$ARGS a015c=$(le32 $(printf '%x' $((0x$LRB|1))))"
@@ -235,20 +278,52 @@ expect a05fc 79ed0200
 ARGS="$ARGS a05fc=$(le32 $(printf '%x' $((0x$(sym ld_create)|1))))"
 echo "ld_create=$(sym ld_create)"
 echo "bs_boot=$(sym bs_boot) (b.w $BSB) ab_build=$(sym ab_build) boot.o=$(arm-none-eabi-size -B boot.o | awk 'NR==2{print $1+$2}') Byte"
+# ---- 055: LFO – 7 bl ParamSlot_readIfDirty 0x14728 in TrackNode_updateParams → bl lfo_read (aus 047) ----
+LFOR=$(sym lfo_read)
+for a in 169b2 169ea 16a1e 16a48 16a64 16a82 16a9e; do
+  python3 -I -c "import sys;d=open(sys.argv[1],'rb').read();a=int(sys.argv[2],16);h1,h2=int.from_bytes(d[a:a+2],'little'),int.from_bytes(d[a+2:a+4],'little');S=(h1>>10)&1;o=(S<<24)|((1^(((h2>>13)&1)^S))<<23)|((1^(((h2>>11)&1)^S))<<22)|((h1&0x3FF)<<12)|((h2&0x7FF)<<1);o-=(1<<25) if S else 0;assert (h1&0xF800)==0xF000 and (h2&0xD000)==0xD000 and a+4+o==0x14728,sys.argv[2]" $R/stock/firmware.bin $a
+  ARGS="$ARGS $a=$(python3 -I $R/tools/thumb_bl.py $a $LFOR)"
+done
+echo "lfo_read=$LFOR lfo.o=$(arm-none-eabi-size -B lfo.o | awk 'NR==2{print $1+$2}') Byte"
+# ---- 055h: LFO Seite 2 – Anschlag (TrackNode_trigger: Start/End/Attack/Decay) und Mixer (Pan/Delay/Reverb) ----
+blchk() { python3 -I -c "import sys;d=open(sys.argv[1],'rb').read();a=int(sys.argv[2],16);h1,h2=int.from_bytes(d[a:a+2],'little'),int.from_bytes(d[a+2:a+4],'little');S=(h1>>10)&1;o=(S<<24)|((1^(((h2>>13)&1)^S))<<23)|((1^(((h2>>11)&1)^S))<<22)|((h1&0x3FF)<<12)|((h2&0x7FF)<<1);o-=(1<<25) if S else 0;assert (h1&0xF800)==0xF000 and (h2&0xD000)==0xD000 and a+4+o==int(sys.argv[3],16),sys.argv[2]" $R/stock/firmware.bin $1 $2; }
+for a in 1676c 16798 16834 1685e; do
+  blchk $a 14658; ARGS="$ARGS $a=$(python3 -I $R/tools/thumb_bl.py $a $(sym lfo_trig_value))"
+done
+for a in 153bc 15462; do
+  blchk $a 14658; ARGS="$ARGS $a=$(python3 -I $R/tools/thumb_bl.py $a $(sym lfo_mix_value))"
+done
+expect 9beac 09530100                 # Mixer-vtable 0x9BEA0 +0x0C: AudioMixer_updateGains 0x15309 → lfo_mix_gains
+ARGS="$ARGS 9beac=$(le32 $(printf '%x' $((0x$(sym lfo_mix_gains)|1))))"
+echo "lfo_trig_value=$(sym lfo_trig_value) lfo_mix_value=$(sym lfo_mix_value) lfo_mix_gains=$(sym lfo_mix_gains)"
+# ---- 053: Norns Mode (nm.c, aus 048) – UI-vtable [0] Ui_onPad → nm_pad_hook, USB-MIDI-Eingang FUN_00008694 → nm_midi_hook ----
+expect a0158 b1a60200                 # UI-vtable 0xA0158 [0]: Ui_onPad 0x2A6B1
+expect 9af44 95860000                 # vtable USB-MIDI-Eingang: FUN_00008694
+expect a980c dd3d0400                 # Menue-Bildschirm vtable 0xA97E0 +0x2C: FUN_00043ddc (Fusszeile) → nm_footer_hook (K1–K3)
+ARGS="$ARGS a0158=$(le32 $(printf '%x' $((0x$(sym nm_pad_hook)|1)))) 9af44=$(le32 $(printf '%x' $((0x$(sym nm_midi_hook)|1)))) a980c=$(le32 $(printf '%x' $((0x$(sym nm_footer_hook)|1))))"
+echo "nm_pad_hook=$(sym nm_pad_hook) nm_midi_hook=$(sym nm_midi_hook) nm.o=$(arm-none-eabi-size -B nm.o | awk 'NR==2{print $1+$2}') Byte"
 # 13.11.: Sicherheitsnetz – Weichen fuer alle Code-Patchstellen, Kopf mit Laenge/CRC (veneer.py schreibt fx.bin neu)
 ARGS=$(python3 -I veneer.py fx.bin $(sym SN_VENEERS) $(sym SN_HDR) $R/stock/firmware.bin $ARGS)
+# 052: Datenzeiger der Patchliste dürfen nicht in den ext-Bereich zeigen (Original-Modus liest sonst Müll); Code-Zeiger laufen über Weichen
+python3 -I -c "
+import sys
+bad=[a for a in sys.argv[1:] if len(a.split('=')[1])==8 and 0xC3000 <= int.from_bytes(bytes.fromhex(a.split('=')[1]),'little') < 0x100000]
+if bad: print('FEHLER: Patch zeigt direkt in den ext-Bereich:', bad); sys.exit(1)
+print('Patchliste: kein direkter Zeiger in den ext-Bereich')" $ARGS
 END=$((0xB069C + $(wc -c < fx.bin | tr -d " ")))
 if [ $END -gt $((0xC3000)) ]; then printf "FEHLER: Code endet bei 0x%x > 0xC3000 – der Bootloader schreibt darueber nicht (17.11.2026: Notfallmodus nach dem Flash)\n" $END; exit 1; fi
 printf "Code-Ende 0x%x (Grenze 0xC3000, frei %d Byte)\n" $END $((0xC3000 - END))
 python3 -I $R/tools/patch_ppf.py $R/stock/PolyendPlay_v1.6.0.ppf $OUT --append b069c=fx.bin $ARGS
+python3 -I ext_pack.py trailer ext.bin $OUT              # 052: DS-Code als Anhang (Bootloader ignoriert ihn)
 # Deskriptor aus dem gebauten Binary pruefen (genau die Bytes, die ins Geraet kaemen)
-python3 -I -c "import sys;b=open('fx.bin','rb').read();o=int(sys.argv[1],16)-0xB069C;open('desc_fw.bin','wb').write(b[o:o+int(sys.argv[2])])" $(sym ua_cfg_desc) $DESC_LEN
+python3 -I -c "import sys;a=int(sys.argv[1],16);f,base=('ext.bin',0xC3000) if a>=0xC3000 else ('fx.bin',0xB069C);b=open(f,'rb').read();o=a-base;open('desc_fw.bin','wb').write(b[o:o+int(sys.argv[2])])" $(sym ua_cfg_desc) $DESC_LEN   # 052: ext.bin oder fx.bin
 python3 -I check_desc.py desc_fw.bin --orig $R/stock/firmware.bin
-python3 -I -c "import sys;b=open('fx.bin','rb').read();o=int(sys.argv[1],16)-0xB069C;open('desc_in_fw.bin','wb').write(b[o:o+331])" $(sym UI_DESC_IN)
+python3 -I -c "import sys;a=int(sys.argv[1],16);f,base=('ext.bin',0xC3000) if a>=0xC3000 else ('fx.bin',0xB069C);b=open(f,'rb').read();o=a-base;open('desc_in_fw.bin','wb').write(b[o:o+331])" $(sym UI_DESC_IN)
 # Nur fuer den Emulator-Test: gleiches Image + Attrappe von usbrec.c (rec_request/rec_status), NICHT flashen
 arm-none-eabi-gcc $CF -c rec_stub.c -o rec_stub.o
-arm-none-eabi-ld --gc-sections -u NIS_LIST -u AUD_LIST -u rz_value_bake -u rz_value_prev -u rz_bake -u UI_DESC_IN -u arp_chord_hook -u arp_init -u audio_tap -u cb_pixel -u bs_boot -u ld_create -u ab_init -u din_send_hook -u ep_hook -u gr_cfg -u gr_set_playing -u gr_state -u gr_update -u hdr_hook -u loop_hook -u lr_button_hook -u lr_poll -u mt_fx_hook -u mt_trk_hook -u nis_gen_entry -u nis_name_copy -u setup_hook -u sl_begin -u sl_build -u sl_format -u sl_init -u sl_kind_apply -u sl_load_hook -u sl_new_hook -u sl_param_hook -u sl_play_hook -u sl_reset -u sl_save_hook -u sl_transport -u sv_assign_sample -u sv_cfg_get -u sv_cfg_set -u sv_chg_hook -u sv_enc_hook -u sv_grid_hook -u sv_kb_hook -u sv_knob_hook -u sv_led_hook -u sv_poll -u sv_touch_hook -u tick_hook -u tt_menu_draw -u tt_poll -u tw_set -u ua_cfg_desc -u ui_cb_hook -u ui_in_build -u ui_send_hook -u um_build -u um_menu_hook -u um_poll -u usb_send_hook -u usbinit_hook -u wv_kb -u wv_poll -u wv_touched_param -u wv_view_hook -u lr_button_hook -T link.ld guard.o fx.o usbup.o usbaudio.o multitrack.o arp.o usbmenu.o nis.o slicer.o granular.o usbin.o slview.o wave.o lrec.o tap.o hdr.o cb.o tapw.o boot.o rec_stub.o -o fx_rectest.elf
-arm-none-eabi-objcopy -O binary fx_rectest.elf fx_rectest.bin
+arm-none-eabi-ld --gc-sections -u NIS_LIST -u AUD_LIST -u rz_value_bake -u rz_value_prev -u rz_bake -u UI_DESC_IN -u arp_chord_hook -u arp_init -u audio_tap -u cb_pixel -u bs_boot -u ld_create -u nm_pad_hook -u nm_midi_hook -u nm_footer_hook -u lfo_read -u lfo_trig_value -u lfo_mix_value -u lfo_mix_gains -u lfo_node -u lfo_rate_fac -u ab_init -u din_send_hook -u ep_hook -u gr_cfg -u gr_set_playing -u gr_state -u gr_update -u hdr_hook -u loop_boot -u loop_ext -u lr_button_hook -u lr_poll -u mt_fx_hook -u mt_trk_hook -u nis_gen_entry -u nis_name_copy -u setup_hook -u sl_begin -u sl_build -u sl_format -u sl_init -u sl_kind_apply -u sl_load_hook -u sl_new_hook -u sl_param_hook -u sl_play_hook -u sl_reset -u sl_save_hook -u ds_same_hook -u ds_samples_menu -u ds_unused_hook -u pj_exists -u pj_save_sync -u pj_load_sync -u pj_pat_read -u sl_transport -u sv_assign_sample -u sv_cfg_get -u sv_cfg_set -u sv_chg_hook -u sv_enc_hook -u sv_grid_hook -u sv_kb_hook -u sv_knob_hook -u sv_led_hook -u sv_poll -u sv_touch_hook -u tick_hook -u tt_menu_draw -u tt_poll -u tw_set -u ua_cfg_desc -u ui_cb_hook -u ui_in_build -u ui_send_hook -u um_build -u um_menu_hook -u um_poll -u usb_send_hook -u usbinit_hook -u usbinit_boot -u wv_kb -u wv_poll -u wv_steps -u wv_touched_param -u wv_view_hook -u rz_view_hook -u fp_view_hook -u flt_proc -u lr_button_hook -T link.ld guard.o fx.o usbup.o usbaudio.o multitrack.o arp.o usbmenu.o nis.o slicer.o granular.o usbin.o slview.o wave.o lrec.o tap.o hdr.o cb.o tapw.o boot.o $EXTO rec_stub.o -o fx_rectest.elf
+arm-none-eabi-objcopy -O binary -R .ext fx_rectest.elf fx_rectest.bin
+arm-none-eabi-objcopy -O binary -j .ext fx_rectest.elf fx_rectest_ext.bin   # 052: ext des Test-Binarys (emu_display 9)
 # 13.11.: Test-Binary hat denselben Kopf → Weichen aus fx.bin uebernehmen (nur wenn Kopf und Einstiege gleich liegen)
 python3 -I - <<'PYEOF'
 import subprocess

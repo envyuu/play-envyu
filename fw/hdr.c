@@ -59,23 +59,43 @@ void hd_reset(void) {
 static uint32_t pu(char *b, uint32_t n, uint32_t v) { char t[4]; uint32_t k = 0; do { t[k++] = (char)('0' + v % 10u); v /= 10u; } while (v && k < 3u); while (k) b[n++] = t[--k]; return n; }
 static uint32_t ps(char *b, uint32_t n, const char *s) { while (*s && n < 22u) b[n++] = *s++; return n; }
 
-/* Text fuer die gewaehlten Spuren, 0 = keine Slicer-Spur gewaehlt. key = Fingerabdruck (nur bei Aenderung schreiben). */
+/* Text fuer die gewaehlten Spuren, 0 = keine Spur mit besonderer Engine. key = Fingerabdruck (nur bei Aenderung schreiben).
+ * 0.3 F16 (15.12., Nutzer: Step halten ohne View – welche Engine hat die Spur?): auch Spuren mit gehaltenem Step, und neben Slicer
+ * auch Granular und Fixed. Nur Slicer wie bisher („T3 Slicer 16“, „Slicer T3 T6“); gemischt kurz („T1 Slc T3 Gran“). */
+uint32_t sv_held_first(uint32_t t) __attribute__((weak));   /* slview.c */
+static uint32_t eng(int32_t m) { return sl_slices(m) ? 1u : sl_is_granular(m) ? 2u : m == SL_FIXED ? 3u : 0u; }
 uint32_t hd_text(char *b, uint32_t *key) {
     volatile sl_t *s = SLR;
     if (s->magic != SL_MAGIC) return 0;
-    uint32_t m = SEL_AUDIO(), sl = 0, cnt = 0, first = 8u;
-    for (uint32_t t = 0; t < 8u; t++) if ((m >> t) & 1u) { cnt++; if (sl_slices(s->mode[t])) { sl |= 1u << t; if (first == 8u) first = t; } }
-    if (!sl) return 0;
+    uint32_t m = SEL_AUDIO(), sp = 0, sl = 0, cnt = 0, first = 8u, kinds = 0;
+#ifndef HOST_TEST
+    if (sv_held_first) for (uint32_t t = 0; t < 8u; t++) if (sv_held_first(t)) m |= 1u << t;
+#endif
+    for (uint32_t t = 0; t < 8u; t++) if ((m >> t) & 1u) {
+        cnt++;
+        uint32_t e = eng(s->mode[t]);
+        if (e) { sp |= 1u << t; kinds |= 1u << e; if (first == 8u) first = t; }
+        if (e == 1u) sl |= 1u << t;
+    }
+    if (!sp) return 0;
     uint32_t n = 0;
     if (cnt == 1u) {
-        uint32_t ns = sl_slices(s->mode[first]);
-        b[n++] = 'T'; n = pu(b, n, first + 1u); n = ps(b, n, " Slicer ");
-        if (sv_beat_on(first)) n = ps(b, n, "Beat"); else n = pu(b, n, ns);
+        uint32_t e = eng(s->mode[first]);
+        b[n++] = 'T'; n = pu(b, n, first + 1u);
+        if (e == 1u) { n = ps(b, n, " Slicer "); if (sv_beat_on(first)) n = ps(b, n, "Beat"); else n = pu(b, n, sl_slices(s->mode[first])); }
+        else n = ps(b, n, e == 2u ? " Granular" : " Fixed");
         *key = 0x100u | first | (uint32_t)s->mode[first] << 4 | (uint32_t)sv_beat_on(first) << 12;
-    } else {
+    } else if (kinds == 2u) {
         n = ps(b, n, "Slicer");
         for (uint32_t t = 0; t < 8u; t++) if ((sl >> t) & 1u) { b[n++] = ' '; b[n++] = 'T'; n = pu(b, n, t + 1u); }
         *key = 0x20000u | sl | cnt << 8;
+    } else {
+        static const char *const AB[4] = { "", " Slc", " Gran", " Fix" };
+        for (uint32_t t = 0; t < 8u && n < 16u; t++) if ((sp >> t) & 1u) {
+            if (n) b[n++] = ' ';
+            b[n++] = 'T'; n = pu(b, n, t + 1u); n = ps(b, n, AB[eng(s->mode[t])]);
+        }
+        *key = 0x40000u | sp | kinds << 8 | cnt << 12;
     }
     b[n] = 0;
     return n;

@@ -1,0 +1,113 @@
+{
+ "version": "0.3.0-beta",
+ "files": [
+  {
+   "path": "0_envyu DS/DS Free/DS Free.wav",
+   "size": 56978,
+   "crc": "048ab675"
+  },
+  {
+   "path": "0_envyu DS/DS Free/DS Glitch.wav",
+   "size": 21394,
+   "crc": "e593ec78"
+  },
+  {
+   "path": "0_envyu DS/DS HiHat/DS Hat.wav",
+   "size": 16786,
+   "crc": "21b2fd08"
+  },
+  {
+   "path": "0_envyu DS/DS HiHat/DS Metal Tick.wav",
+   "size": 7314,
+   "crc": "3f9b9ad9"
+  },
+  {
+   "path": "0_envyu DS/DS Kick/DS Kick 2.wav",
+   "size": 37266,
+   "crc": "b63ed95c"
+  },
+  {
+   "path": "0_envyu DS/DS Kick/DS Kick.wav",
+   "size": 81298,
+   "crc": "15171415"
+  },
+  {
+   "path": "0_envyu DS/DS Kick/DS Sub Boom.wav",
+   "size": 63378,
+   "crc": "890cb6a8"
+  },
+  {
+   "path": "0_envyu DS/DS Kick/DS Zap Kick.wav",
+   "size": 33938,
+   "crc": "5b7a27c0"
+  },
+  {
+   "path": "0_envyu DS/DS Perc/DS Cowbell.wav",
+   "size": 74130,
+   "crc": "9b426a7a"
+  },
+  {
+   "path": "0_envyu DS/DS Perc/DS Laser Tom.wav",
+   "size": 17042,
+   "crc": "539be849"
+  },
+  {
+   "path": "0_envyu DS/DS Perc/DS Ring Bell.wav",
+   "size": 44434,
+   "crc": "8fc832ad"
+  },
+  {
+   "path": "0_envyu DS/DS Perc/DS Tom.wav",
+   "size": 63890,
+   "crc": "3114e01d"
+  },
+  {
+   "path": "0_envyu DS/DS Snare/DS Clap.wav",
+   "size": 74130,
+   "crc": "67d51650"
+  },
+  {
+   "path": "0_envyu DS/DS Snare/DS Noise Snare.wav",
+   "size": 18322,
+   "crc": "8bea235f"
+  },
+  {
+   "path": "0_envyu DS/DS Snare/DS Snare 2.wav",
+   "size": 50322,
+   "crc": "986ab02a"
+  },
+  {
+   "path": "0_envyu DS/DS Snare/DS Snare.wav",
+   "size": 31378,
+   "crc": "e7958529"
+  }
+ ],
+ "old_layout": {
+  "Kick": [
+   "DS Kick.wav",
+   "DS Kick 2.wav"
+  ],
+  "Snare": [
+   "DS Snare.wav",
+   "DS Snare 2.wav"
+  ],
+  "HiHat": [
+   "DS Hat.wav"
+  ],
+  "Perc": [
+   "DS Clap.wav",
+   "DS Cowbell.wav",
+   "DS Tom.wav"
+  ],
+  "Free": [
+   "DS Zap Kick.wav",
+   "DS Sub Boom.wav",
+   "DS Noise Snare.wav",
+   "DS Metal Tick.wav",
+   "DS Laser Tom.wav",
+   "DS Ring Bell.wav",
+   "DS Glitch.wav",
+   "DS Free.wav"
+  ]
+ }
+}

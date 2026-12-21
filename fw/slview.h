@@ -27,7 +27,7 @@ typedef struct {
     uint8_t  kmode[8];          /* B8 045: Pad-Modus je Slicer-Spur (gruene Pads): 0 Slices, 1 Keys */
 } sv_t;
 _Static_assert(sizeof(sv_t) <= 0xC0, "sv_t passt in 0x1FFFB940-0x1FFFB9FF");
-#define SV_CFG_N 22u            /* engines.cfg: g a d o p n w m e h k i c y x r l z u s v j + Spur = Wert (j = 045 Beat-Nudge) */
+#define SV_CFG_N 25u            /* engines.cfg: g a d o p n w m e h k i c y x r l z u s v j f q + Spur = Wert (j = 045 Beat-Nudge, f/q = 10.12. Density/Jitter, b = Richtung + Length) */
 #define SV_PEAKS 64u
 #define SV_PV_N 11u             /* Vorhoeren: Volume, Pan, Cutoff, Reso, Bit Depth, Overdrive, Delay, Reverb, Microtune, Attack, Decay */
 /* 031: Grid-Breite, Transponierung, Slice-Modus, Beat-Erkennung je Spur (Heap, erst bei Bedarf) */
@@ -56,6 +56,13 @@ typedef struct {
     uint32_t cut_t;             /* 12.11.: letzte Raste (Beschleunigung) */
     sv_beat_t b[8];
     uint8_t  hold[8];           /* 17.11.: gehaltenes Slice-Pad + 1 (0 = keins): nur dann schneidet Sample Start */
+    uint32_t knob_t;            /* 14.12.: letzte Knob-/Encoder-Raste (ms) – Lesekopf drosseln, solange gedreht wird */
+    uint32_t pf_end, pf_fw, pf_ex, pf_n, pf_fws, pf_exs, pf_ns;   /* 15.12.: Hauptschleife (cpu.c): Ende loop_ext µs, Max Firmware/eigene µs, Schleifen; *_s = letztes 500-ms-Fenster */
+    uint32_t pf_dn, pf_dmax, pf_dns, pf_dmaxs, pf_rq, pf_rqs;     /* 15.12.: wv_draw Anzahl/Max µs, redraw_me-Aufrufe (je Fenster) */
+    uint32_t pf_cur, pf_wmax, pf_g30, pf_g100, pf_ri;             /* 15.12. (2): Firmware-Teil dieser Schleife, laengste ganze Schleife im Fenster,
+                                                                     Schleifen > 30 / > 100 ms (fortlaufend), Fensterzaehler */
+    uint32_t pf_ring[16];                                         /*   je 0,5-s-Fenster: Schleife max /100 µs | Zeichnungen << 16 | redraw_me << 24 */
+    uint32_t rq_t;              /* 16.12.: letztes eigenes Neuzeichnen (ms), hoechstens 50 Bilder/s (wave.c redraw_me) */
 } sv_x_t;
 void sv_reset(void);
 void sv_poll(void);

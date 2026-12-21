@@ -18,7 +18,7 @@ typedef struct { uint32_t magic, len, crc, nven; } sn_hdr_t;
 extern const volatile sn_hdr_t SN_HDR;                 /* guard.c */
 
 typedef struct { int32_t zero[4]; char build[12]; } ab_t;
-_Static_assert(sizeof(ab_t) <= 0x40, "ab_t 0x1FFFB6C0..0x1FFFB6FF");
+_Static_assert(sizeof(ab_t) <= 0x20, "ab_t 0x1FFFB6C0..0x1FFFB6DF (055: lfo_t ab 0x1FFFB6E0)");
 #define AB          ((volatile ab_t *)0x1FFFB6C0u)
 
 #define ORIG_BOOT   ((void (*)(void *, uint32_t, const char *))0x00003E8Du)

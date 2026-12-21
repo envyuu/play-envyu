@@ -88,3 +88,16 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def with_ext(ppf, img=None):
+    """052: Rev-A-Image als bytearray (1 MB, leer = 0xFF) inkl. ext-Anhang ab 0xC3000 (wie ext_load auf dem Geraet)."""
+    im = images(ppf)[0]
+    out = bytearray(b"\xff" * 0x100000)
+    for a, v in im.items(): out[a] = v
+    raw = open(ppf, "rb").read(); i = raw.find(b";ENVYEXT 1 ")
+    if i >= 0:
+        lines = raw[i:].split(b"\r\n"); n = int(lines[0].split()[2], 16)
+        d = b"".join(bytes.fromhex(l[1:].decode()) for l in lines[1:1 + n // 32])
+        assert len(d) == n; out[0xC3000:0xC3000 + n] = d
+    return out

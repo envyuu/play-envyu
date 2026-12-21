@@ -71,10 +71,11 @@ void *host_enum_item(void *it, void *parent, const char *name, int32_t *val, uin
 
 /* ---- FatFs-Attrappe (024: mehrere Dateien nach Pfad) ---- */
 #define NF 16
-static struct { char path[320]; char buf[1024]; int len; } files[NF];
+static struct { char path[320]; char buf[4096]; int len; } files[NF];   /* 10.12.: 1024 → 4096 (Test: Lesen in Stuecken) */
 static int sd_fail_write = 0, mallocs = 0, writes = 0, opens = 0;
-typedef struct { int mode, pos, w, idx; char wb[1024]; } hfil_t;
-void *host_malloc(uint32_t n) { mallocs++; return calloc(1, n); }
+typedef struct { int mode, pos, w, idx; char wb[4096]; } hfil_t;
+static uint32_t heap_max = 0xFFFFFFFFu;   /* 10.12.: zerstueckelter Heap (Geraet: groesster Block 3440 B) */
+void *host_malloc(uint32_t n) { if (n > heap_max) return 0; mallocs++; return calloc(1, n); }
 void host_free(void *p) { mallocs--; free(p); }
 static int fidx(const char *path, int create) {
     for (int i = 0; i < NF; i++) if (files[i].len >= 0 && files[i].path[0] && !strcmp(files[i].path, path)) return i;
@@ -309,7 +310,7 @@ static void test_menu_cfg(void) {
     CHECK(S->mode[3] == 0, "Neues Projekt → Normal");
     run_ms(20); CHECK(strstr(fs_get("workspace/engines.cfg"), "t4=0\n"), "workspace zurueckgesetzt");
     /* Lesen: gueltige/ungueltige Zeilen */
-    fs_put("Projects/P/engines.cfg", "# Kommentar\nt3=9\r\nt4=99\nt5=x\nt9=1\nt6=7\nt2=10\nfoo=1\nt1=\nt7=12\n");
+    fs_put("Projects/P/engines.cfg", "# Kommentar\nt3=9\r\nt4=99\nt5=x\nt9=1\nt6=7\nt2=10\nfoo=1\nt1=\nt7=13\n");   /* 10.12.: 12 ist seit 056 „Fixed“ (gueltig) → 13 */
     sl_load_dir("Projects/P", 0);
     CHECK(S->mode[2] == 9 && S->mode[5] == 7 && S->mode[1] == 10, "gueltige Zeilen gelesen");
     CHECK(S->mode[3] == 0 && S->mode[4] == 0 && S->mode[0] == 0 && S->mode[6] == 0, "ungueltige ignoriert");
@@ -318,6 +319,25 @@ static void test_menu_cfg(void) {
     char longname[300]; memset(longname, 'a', 299); longname[299] = 0;
     uint32_t se = S->save_err; sl_save_project("Projects", longname);
     CHECK(S->save_err == se + 1, "zu langer Pfad: nicht geschrieben, gezaehlt");
+    /* 10.12. (Geraet: saves 0, save_err 4): fx_t zerstueckelt den Heap, MALLOC(4096) scheiterte → nichts gespeichert/geladen */
+    heap_max = 3440u;
+    for (int t = 0; t < 8; t++) S->mode[t] = 0;
+    S->mode[1] = 9; S->mode[5] = 12;
+    uint32_t sv = S->saves; sl_save_project("Projects", "Frag");
+    const char *fr = fs_get("Projects/Frag/engines.cfg");
+    CHECK(S->saves == sv + 1 && fr && strstr(fr, "t2=9\n") && strstr(fr, "t6=12\n"), "Heap 3440 B: Projekt trotzdem gespeichert");
+    {   /* Lesen in Stuecken: 600 B Heap → 512-B-Puffer, Datei ~3 KB, Zeilen ueber Stueckgrenzen */
+        static char big[4000]; int n = 0;
+        for (int i = 0; i < 30; i++) n += sprintf(big + n, "# Fuellzeile %02d ............................................................................\n", i);
+        n += sprintf(big + n, "t1=4\nt3=9\nt8=12\n");
+        fs_put("Projects/Big/engines.cfg", big);
+        heap_max = 600u;
+        sl_load_dir("Projects/Big", 0);
+        CHECK(n > 2500 && S->mode[0] == 4 && S->mode[2] == 9 && S->mode[7] == 12, "Heap 600 B: 3-KB-Datei in Stuecken gelesen, Zeilen am Ende da");
+        heap_max = 300u; sl_load_dir("Projects/Big", 0);
+        CHECK(S->mode[0] == 0, "Heap 300 B: kein Puffer → nichts gelesen, alles Normal (kein Absturz)");
+    }
+    heap_max = 0xFFFFFFFFu;
     /* Stop → Granular-Spuren blenden aus */
     for (int t = 0; t < 8; t++) S->mode[t] = 0;
     S->mode[2] = 9; S->mode[6] = 11; S->mode[1] = 4;
@@ -457,13 +477,13 @@ static void test_menu_cfg(void) {
         S->mode[1] = 4;
         {   /* 039: Granular-Einstellungen: nur Abweichungen vom Standard, nach Neuladen wieder da */
             gr_cfg(3)->n = 6; gr_cfg(3)->win = 80; gr_cfg(3)->spray = 40; gr_cfg(3)->pspray = 7; gr_cfg(3)->scan = -30; gr_cfg(3)->lrate = 20; gr_cfg(3)->ldepth = 55; gr_cfg(3)->ltgt = 2;
-            gr_cfg(3)->pmode = 3; gr_cfg(3)->speed = 40; gr_cfg(3)->rate = 50;
+            gr_cfg(3)->pmode = 3; gr_cfg(3)->speed = 40; gr_cfg(3)->dens = 30; gr_cfg(3)->jit = 60;   /* 10.12.: Density/Jitter statt Rate */
             sl_save_project("Projects", "Gr");
             const char *gc = fs_get("Projects/Gr/engines.cfg");
-            CHECK(gc && strstr(gc, "k4=6\n") && strstr(gc, "i4=81\n") && strstr(gc, "c4=40\n") && strstr(gc, "y4=7\n") && strstr(gc, "x4=-30\n") && strstr(gc, "r4=21\n") && strstr(gc, "l4=55\n") && strstr(gc, "z4=2\n") && strstr(gc, "u4=3\n") && strstr(gc, "s4=40\n") && strstr(gc, "v4=50\n") && !strstr(gc, "k5="), "Granular gespeichert");
+            CHECK(gc && strstr(gc, "k4=6\n") && strstr(gc, "i4=81\n") && strstr(gc, "c4=40\n") && strstr(gc, "y4=7\n") && strstr(gc, "x4=-30\n") && strstr(gc, "r4=21\n") && strstr(gc, "l4=55\n") && strstr(gc, "z4=2\n") && strstr(gc, "u4=3\n") && strstr(gc, "s4=40\n") && strstr(gc, "f4=31\n") && strstr(gc, "q4=60\n") && !strstr(gc, "v4=") && !strstr(gc, "k5="), "Granular gespeichert");
             sl_new_project(); CHECK(gr_cfg(3)->n == 4 && gr_cfg(3)->win == 50 && !gr_cfg(3)->spray && !gr_cfg(3)->scan, "neues Projekt: Standard");
             sl_load_dir("Projects/Gr", 0);
-            CHECK(gr_cfg(3)->n == 6 && gr_cfg(3)->win == 80 && gr_cfg(3)->spray == 40 && gr_cfg(3)->pspray == 7 && gr_cfg(3)->scan == -30 && gr_cfg(3)->lrate == 20 && gr_cfg(3)->ldepth == 55 && gr_cfg(3)->ltgt == 2 && gr_cfg(3)->pmode == 3 && gr_cfg(3)->speed == 40 && gr_cfg(3)->rate == 50, "Granular wieder geladen");
+            CHECK(gr_cfg(3)->n == 6 && gr_cfg(3)->win == 80 && gr_cfg(3)->spray == 40 && gr_cfg(3)->pspray == 7 && gr_cfg(3)->scan == -30 && gr_cfg(3)->lrate == 20 && gr_cfg(3)->ldepth == 55 && gr_cfg(3)->ltgt == 2 && gr_cfg(3)->pmode == 3 && gr_cfg(3)->speed == 40 && gr_cfg(3)->dens == 30 && gr_cfg(3)->jit == 60, "Granular wieder geladen");
             sv_clear_track(3);
             for (uint32_t q_ = 0; q_ < 256u; q_++) { uint32_t ph = q_ << 24; int v_ = gr_lfo_tri(ph); CHECK(v_ >= -32768 && v_ <= 32767, "LFO im Bereich %d", v_); }
             CHECK(gr_lfo_tri(0) == -32768 && gr_lfo_tri(0x80000000u) >= 32700, "LFO Dreieck");

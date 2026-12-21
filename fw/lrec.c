@@ -109,10 +109,20 @@ static int enabled(void) { return LR->magic == LR_MAGIC && rec_request != 0; }
 __attribute__((used, section(".text.entry_lrbtn")))
 void sv_set_ui(uint32_t ui) __attribute__((weak));
 void sv_shift_changed(void) __attribute__((weak));   /* slview.c (045) */   /* slview.c (026): Shift fuer die Slice-Seiten */
+int wv_ds_button(uint32_t btn, uint32_t ev, uint32_t shift) __attribute__((weak));   /* 052: wave.c */
+int lfo_page_button(uint32_t btn, uint32_t ev, uint32_t shift) __attribute__((weak));   /* 055: lfo.c */
+int gp_button(uint32_t btn, uint32_t ev, uint32_t shift) __attribute__((weak));   /* 0.3: grpage.c */
+int mt_button(uint32_t btn, uint32_t ev, uint32_t shift) __attribute__((weak));   /* 0.3 F10: mtab.c */
+int nm_button(uint32_t ui, uint32_t btn, uint32_t ev) __attribute__((weak));   /* 053: Norns Mode (nm.c) */
 uint32_t lr_button_hook(void *ui, uint32_t btn, uint32_t ev) {
     volatile lr_t *s = LR;
     if (sv_set_ui) sv_set_ui((uint32_t)(uintptr_t)ui);
+    if (nm_button && nm_button((uint32_t)(uintptr_t)ui, btn, ev)) return 1;   /* 053: Norns Mode */
     uint32_t shift = RAM_OK((uint32_t)(uintptr_t)ui) ? *(const volatile uint8_t *)((uintptr_t)ui + 0x18u) : 0u;
+    if (lfo_page_button && lfo_page_button(btn, ev, shift)) return 1;   /* 055: LFO-Seite: Shift + Taste links = Copy / Paste */
+    if (mt_button && mt_button(btn, ev, shift)) return 1;   /* 0.3 F10: Reiter im Hauptmenue */
+    if (gp_button && gp_button(btn, ev, shift)) return 1;   /* 0.3: Granular-Seite: Taste links oben/unten = CLOUD/SOUND */
+    if (wv_ds_button && wv_ds_button(btn, ev, shift)) return 1;   /* 052: DS-Seite: Shift + Taste links oben/unten */
     uint32_t r = lr_step(s, btn, ev, shift, MILLIS(), enabled());
     if (r & LR_TOGGLE) {
         uint32_t st = 0, ds = 0, dr = 0, num = 0; int32_t err = 0;

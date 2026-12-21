@@ -26,8 +26,11 @@ def main():
         for k, b in enumerate(bytes.fromhex(p["bytes"])): patches[a + k] = b
     payload = base64.b64decode(m["payload_base64"]); pa = int(m["payload_addr"], 16)
     out = pp.apply(raw, patches, pa, payload)
+    ext = base64.b64decode(m["ext_base64"]) if m.get("format") == 2 else b""
+    if ext: out += pp.ext_trailer(ext)                     # 0.3+: two-stage build, trailer after the last end record
     ok_py = out == want
-    print(f"{'ok   ' if ok_py else 'FAIL '} play_patch.py == build ({len(out)} bytes, payload {len(payload)} bytes, ends {pa + len(payload):#x})")
+    print(f"{'ok   ' if ok_py else 'FAIL '} play_patch.py == build ({len(out)} bytes, payload {len(payload)} bytes, ends {pa + len(payload):#x}"
+          + (f", ext trailer {len(ext)} bytes" if ext else "") + ")")
 
     js = open(os.path.join(ROOT, "docs", "patcher.js")).read()
     i = js.index("  const hex2"); j = js.index("  async function run(")
@@ -39,6 +42,7 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         pj = os.path.join(t, "p.json"); json.dump({"patches": [[a, v] for a, v in patches.items()], "pa": pa}, open(pj, "w"))
         pl = os.path.join(t, "payload.bin"); open(pl, "wb").write(payload)
+        px = os.path.join(t, "ext.bin"); open(px, "wb").write(ext)
         harness = os.path.join(t, "h.js")
         node = eng.endswith("node")
         rd = ("const fs=require('fs');const RB=f=>new Uint8Array(fs.readFileSync(f));const RT=f=>fs.readFileSync(f,'utf8');const OUT=console.log;"
@@ -46,7 +50,9 @@ def main():
         open(harness, "w").write(rd + body + f"""
 const P = JSON.parse(RT({json.dumps(pj)}));
 const patches = new Map(P.patches);
-const res = apply(RB({json.dumps(stock)}), patches, P.pa, RB({json.dumps(pl)}));
+let res = apply(RB({json.dumps(stock)}), patches, P.pa, RB({json.dumps(pl)}));
+const X = RB({json.dumps(px)});
+if (X.length) {{ const tl = extTrailer(X), b = new Uint8Array(res.length + tl.length); b.set(res); b.set(tl, res.length); res = b; }}
 let h = 0x811C9DC5 >>> 0; for (let k = 0; k < res.length; k++) {{ h = Math.imul((h ^ res[k]) >>> 0, 0x01000193) >>> 0; }}
 OUT(res.length + ' ' + h);
 """)

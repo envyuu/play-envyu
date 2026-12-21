@@ -143,7 +143,7 @@ def main():
     want = set()
     for a in (0x38768, 0x38918, 0x38AF8, 0x38C04, 0x38D68, 0x38E64, 0x3891C, 0x38AFC, 0x38C0C, 0x38D64, 0x38E70, 0x38B60, 0x38D5C, 0x38DC0):
         want |= set(range(a, a + 4))
-    want |= {0x3894E, 0x38DE6, 0x38950, 0x38DE8}
+    want |= {0x3894E, 0x38DE6, 0x38950, 0x38DE8} | set(range(0x38E24, 0x38E28))   # 11.12.: rz_view_hook
     check(set(diff) <= want, f"im Randomizer nur erwartete Bytes geaendert ({len(diff)})")
 
     print("== 2. AUD_LIST 0–9 == Original-Audioliste")

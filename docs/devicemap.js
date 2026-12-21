@@ -11,14 +11,16 @@
   const FILES = [
     { dir: '/Firmware/', name: 'PolyendPlay_v1.6.0_mod.ppf', text: 'Your patched firmware. Install it from the firmware update menu.' },
     { dir: '/Samples/Live Recordings/', name: 'Rec_001.wav', text: 'USB recordings land here and appear as a sample in your project.' },
-    { dir: '/', name: 'usbaudio.cfg', text: 'The saved USB Audio settings: Audio Out, Multitrack 9/10, Track Level, FX Mode and Rec.' },
+    { dir: '/Sample Packs/0_envyu DS/', name: 'DS Kick/DS Kick.wav', text: 'The DS kit: drum synth sounds sorted by type. Load it with Samples > Load Sample Pack.' },
+    { dir: '/Sample Packs/envyu DS User/', name: 'My Kick/Ghost Heart.wav', text: 'Your own DS sounds from Save sound, sorted by type. Load them with Samples > Load My DS Sounds.' },
+    { dir: '/', name: 'usbaudio.cfg', text: 'The saved settings: USB Audio (Audio Out, Multitrack 9/10, Track Level, FX Mode, Rec) and envyu Settings such as Multi LFO.' },
   ];
   const INFO = {
     pads: { t: 'Pads in Perform mode', d: 'Delay, Reverb and Loop pads get new effects on the MIDI page. Hold one to see its name, or pick tracks with the Select column on the far right.', href: '#perform', link: 'All pads in detail' },
     perform: { t: 'Perform and Audio/MIDI', d: 'Press Perform, then Shift + Audio/MIDI to switch pages. The four right-hand columns show which page you are on, and the last one selects tracks.', href: '#perform', link: 'All pads in detail' },
     chord: { t: 'Chord knob on MIDI tracks', d: 'Double-tap the lit knob to reach the new Arp parameter, then turn it.', href: '#arp', link: 'Hear the arpeggiator' },
     rand: { t: 'Randomize knob', d: 'Double-tap to reach Randomize Type. MIDI tracks get two new types that stay in your project scale.', href: '#scale', link: 'Hear Note In Scale' },
-    screen: { t: 'Display and Screen knob', d: 'The main menu gets a USB Audio page. Turn the Screen knob to move, press it to change a value.', href: '#usb', link: 'See the routing' },
+    screen: { t: 'Display and Screen knob', d: 'The main menu gets tabs for Engines, USB and envyu. Turn the Screen knob to move, press it to change a value.', href: '#usb', link: 'See the routing' },
     rec: { t: 'Live Rec', d: 'Hold about one second to record incoming USB audio. A short press is still Live Rec, now on release.', href: '#rec', link: 'All recording details' },
     usb: { t: 'USB port', d: 'Audio in and out with your computer, plus file transfer and firmware updates from the command line.', href: '#usb', link: 'See all routing options' },
     sd: { t: 'SD card', d: 'Select a file to see what the mod keeps on the card.', href: '#install', link: 'Install' },

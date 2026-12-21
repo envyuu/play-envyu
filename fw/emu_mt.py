@@ -55,10 +55,8 @@ def build_stub():
 
 
 def load(ppf):
-    im = images(ppf)[0]
-    img = bytearray(max(im) + 1)
-    for a, v in im.items(): img[a] = v
-    return img
+    from check_ppf import with_ext
+    return with_ext(ppf)                                   # 052: inkl. ext-Bereich ab 0xC3000
 
 
 def s16(v): v &= 0xFFFF; return v - 0x10000 if v & 0x8000 else v

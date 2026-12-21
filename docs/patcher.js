@@ -21,6 +21,17 @@
   const rec2line = rec => ':' + Array.from(rec, hex2).join('');
   const parse = line => { const hex = line.slice(1), r = new Uint8Array(hex.length / 2); for (let i = 0; i < r.length; i++) r[i] = parseInt(hex.substr(i * 2, 2), 16); return r; };
   const sum8 = (r, n = r.length) => { let s = 0; for (let i = 0; i < n; i++) s += r[i]; return s & 255; };
+  const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = d => { let c = 0xFFFFFFFF; for (let i = 0; i < d.length; i++) c = CRC_T[(c ^ d[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const H8 = v => v.toString(16).toUpperCase().padStart(8, '0');
+  // Two-stage build (0.3+): code the mod copies to 0xC3000+ itself on first start, as ';' lines after the last end
+  // record (the Play's updater ignores them). Same bytes as play_patch.py / ext_pack.py.
+  function extTrailer(ext) {
+    if (ext.length % 32) throw new Error('The mod data is damaged (ext length).');
+    const parts = [`;ENVYEXT 1 ${H8(ext.length)} ${H8(crc32(ext))}`];
+    for (let i = 0; i < ext.length; i += 32) parts.push(';' + Array.from(ext.subarray(i, i + 32), hex2).join(''));
+    return enc(parts.join('\r\n') + '\r\n');
+  }
 
   function apply(raw, patches, payloadAddr, payload) {
     const text = Array.from({ length: Math.ceil(raw.length / 8192) }, (_, i) => String.fromCharCode.apply(null, raw.subarray(i * 8192, (i + 1) * 8192))).join('');
@@ -87,7 +98,7 @@
       const res = await fetch('manifest.json', { cache: 'no-cache' });
       if (!res.ok) throw new Error('Could not load the mod data from this site.');
       const m = await res.json();
-      if (m.format !== 1) throw new Error('Unsupported mod data format.');
+      if (m.format !== 1 && m.format !== 2) throw new Error('Unsupported mod data format. Please reload the page.');
       const raw = new Uint8Array(await file.arrayBuffer());
       if (await sha256(raw) !== m.stock_sha256) throw new Error(`This is not the official firmware ${m.firmware_version} file. Nothing was changed. Please download it again from Polyend.`);
       say(`Official firmware ${m.firmware_version} recognised`);
@@ -96,7 +107,11 @@
       const addr = parseInt(m.payload_addr, 16);
       for (const a of patches.keys()) if (a >= FLASH_CONFIG_START && a < FLASH_CONFIG_END) throw new Error('Mod data touches a protected area. Stopping.');
       const payload = enc(atob(m.payload_base64));
-      const result = apply(raw, patches, addr, payload);
+      let result = apply(raw, patches, addr, payload);
+      if (m.format === 2) {
+        const tail = extTrailer(enc(atob(m.ext_base64))), both = new Uint8Array(result.length + tail.length);
+        both.set(result); both.set(tail, result.length); result = both;
+      }
       say(`Mod ${m.mod_version} applied`);
       if (await sha256(result) !== m.output_sha256) throw new Error('The result does not match the tested build. Nothing to download.');
       say('Result matches the tested build byte for byte');

@@ -13,7 +13,7 @@
 <header class="top">
   <a class="brand" href="#main">play-envyu</a>
   <nav aria-label="Sections">
-    <a href="#slicer">Slicer</a><a href="#rec">Sampling</a><a href="#map">Map</a><a href="#usb">USB audio</a><a href="#perform">Perform</a><a href="#arp">Arp</a><a href="#scale">Randomize</a><a href="#new">More</a><a href="#install">Install</a><a href="#help">Help</a>
+    <a href="#ds">Drums</a><a href="#lfo">LFO</a><a href="#slicer">Slicer</a><a href="#rec">Sampling</a><a href="#map">Map</a><a href="#usb">USB audio</a><a href="#perform">Perform</a><a href="#arp">Arp</a><a href="#scale">Randomize</a><a href="#new">More</a><a href="#install">Install</a><a href="#help">Help</a>
   </nav>
 </header>
 
@@ -21,19 +21,60 @@
 <section class="hero">
   <div class="herogrid">
     <div>
-      <p class="eyebrow">Unofficial mod · Polyend Play · Firmware 1.6.0 · Version 0.2 beta</p>
+      <p class="eyebrow">Unofficial mod · Polyend Play · Firmware 1.6.0 · Version 0.3 beta</p>
       <h1>More play in your Play.</h1>
-      <p class="lead"><strong>New in 0.2: a beat slicer.</strong> Cut any sample into slices, play them on the pads, sample straight from your computer, tap the tempo. Plus USB audio, moving MIDI effects, an arpeggiator and smarter randomizing. Try each one below, then patch your own firmware right in this page.</p>
-      <div class="actions"><a class="btn primary" href="#install">Patch your firmware</a><a class="btn" href="#slicer">Try the slicer</a></div>
-      <p class="update"><span class="tag">Update 0.2.1</span> Nov 18 · USB audio fix for Windows, Stereo is now the default. <a href="#help-windows">Troubleshooting</a> · <a href="https://github.com/envyuu/play-envyu/blob/main/CHANGELOG.md" rel="noopener">Changelog</a></p>
+      <p class="lead"><strong>New in 0.3: a drum synth and eight LFOs.</strong> Drums synthesized live on the Play, and any knob can move: hold Shift and turn it. Plus new filter types, a Fixed sample engine, Granular and a Norns Mode. From 0.2: a beat slicer, sampling from your computer and tap tempo. Plus USB audio, moving MIDI effects, an arpeggiator and smarter randomizing. Try each one below, then patch your own firmware right in this page.</p>
+      <div class="actions"><a class="btn primary" href="#install">Patch your firmware</a><a class="btn" href="#ds">What's new in 0.3</a></div>
+      <p class="update"><span class="tag">0.3 beta · 21 Dec 2026</span> Drum synth, LFOs, filter types, Fixed, Granular, Norns Mode. <a href="https://github.com/envyuu/play-envyu/blob/main/CHANGELOG.md" rel="noopener">Changelog</a></p>
     </div>
-    <a class="videocard" href="https://youtu.be/DHh3lllCfoM" rel="noopener" aria-label="Watch the 3-minute video on YouTube (opens YouTube)">
-      <img src="img/video02.jpg" alt="Video thumbnail: Beat Slicer, Polyend Play" width="640" height="360">
+    <a class="videocard" href="https://youtu.be/hK6E5LrEFAU" rel="noopener" aria-label="Watch the 3-minute video on YouTube (opens YouTube)">
+      <img src="img/video03.jpg" alt="Video thumbnail: envyu 0.3 overview, Polyend Play" width="640" height="360">
       <span class="play" aria-hidden="true">▶</span>
       <span class="cap">Watch the 3-minute video <small>opens YouTube</small></span>
     </a>
   </div>
   <p class="note warn"><strong>At your own risk.</strong> Modified firmware can leave your device unusable and may affect your warranty. Not affiliated with or endorsed by Polyend. Supports Rev A devices; testing is on one device so far.</p>
+</section>
+
+<section id="ds">
+  <h2>envyu DS drum synth <span class="new">new in 0.3</span></h2>
+  <p class="sub">Drums that are synthesized on the Play while they play, not samples. Each sound is a small <em>DS</em> file that holds its settings, so you load it like any sample. Every step can use a different one.</p>
+  <div class="newcards">
+    <article><h3>8 models</h3><p>Kick, Kick 2, Snare, Snare 2, Hat, Clap, Cowbell and Tom. The free kit has 16 sounds to start from.</p></article>
+    <article><h3>Every parameter on a knob</h3><p>Select a track with a DS sound and press <kbd>View</kbd>. The page shows the model's parameters on the knobs, and you hear every turn right away.</p></article>
+    <article><h3>Mutate, undo, save</h3><p><kbd>Shift</kbd> + lower left mutates the sound, <kbd>Shift</kbd> + <kbd>Live Rec</kbd> undoes that. <kbd>Shift</kbd> + upper left opens <em>Save sound</em>: keep it as a new sound in your own pack <em>Sample Packs/envyu DS User</em>, sorted by type, or update the one you started from.</p></article>
+    <article><h3>Part of your song</h3><p>Every change is saved with the project by itself. A glowing dot next to the name shows that the sound differs from its saved file. The picture and the sample follow your changes a moment after you stop turning.</p></article>
+    <article><h3>Clean pool, own sounds</h3><p>Two entries in <em>Samples</em>: <em>Load My DS Sounds</em> loads your own sounds that the project doesn't have yet. <em>Delete Unused DS Kit</em> removes the kit sounds that no pattern uses, so Fill and Randomize pick from your sounds.</p></article>
+    <article><h3>Moves with the LFOs</h3><p>Hold <kbd>Shift</kbd> and turn a knob on the DS page: the track's LFO now moves that parameter. The LFO page collects these on its <em>DS</em> page.</p></article>
+  </div>
+  <p class="foot"><strong>Get the kit:</strong> copy it over USB or download it, see <a href="#kit">Install the DS kit</a>. Without the mod, the Play plays these files as plain samples. Kick, snare and hat models are derived from Mutable Instruments Plaits (MIT).</p>
+</section>
+
+<section id="lfo">
+  <h2>LFOs <span class="new">new in 0.3</span></h2>
+  <p class="sub">Eight LFOs, one per track by default. Hold <kbd>Shift</kbd> and turn a knob: the track's LFO now moves that parameter, and the amount follows how far you turn. Turn back to zero to stop it.</p>
+  <div class="newcards">
+    <article><h3>What moves</h3><p>Volume, Cutoff, Resonance, Overdrive, Bit Depth, Note (up to an octave each way) and Microtune. The filter keeps its type: a low-pass stays a low-pass.</p></article>
+    <article><h3>Shapes and rate</h3><p>Sine, Triangle, Ramp Up, Ramp Down, Square, Sample &amp; Hold and Drift. Free from 0.05 to 42 Hz, or synced from 8 bars to 1/32 with triplets. Restart with Play or run free, bipolar or unipolar.</p></article>
+    <article><h3>The LFO page</h3><p>Press <kbd>Shift</kbd> + <kbd>View</kbd> for <em>Master FX</em>, then the lower left button. The curve runs live and every depth is a bar that moves with it. Double-tap a knob to reset its field.</p></article>
+    <article><h3>Copy and chain</h3><p>On the LFO page, <kbd>Copy</kbd> copies the LFO, <kbd>Shift</kbd> + <kbd>Copy</kbd> pastes it, and holding pastes it to all. <em>Mod To</em> and <em>Rate Mod</em> let one LFO speed up or slow down another.</p></article>
+    <article><h3>Granular and drum pages</h3><p>On a granular track the LFO page gets a <em>Grain</em> page: Position, Size, Spray, Pitch Spray, Scan, Speed, Density, Shape, Jitter and Grains. On a drum synth track, the <em>DS</em> page lists the parameters you modulated. To delete one, hold <kbd>Shift</kbd>, touch its knob and turn right until the <em>Delete</em> bar is full.</p></article>
+    <article><h3>Which LFO</h3><p>With one track, <kbd>Shift</kbd> + turn uses that track's LFO. With several tracks selected, <em>Multi LFO</em> in the <em>envyu</em> tab decides: each track its own LFO, the LFO from the page, the first selected track's, or a fixed one. Set it to <em>Last LFO</em> to always use the LFO you picked last on the LFO page, also for one track, so all eight can move one sound.</p></article>
+    <article><h3>Saved with the project</h3><p>LFOs and all their depths are stored per project.</p></article>
+  </div>
+</section>
+
+<section id="new03">
+  <h2>Also new in 0.3</h2>
+  <div class="newcards">
+    <article><h3>Fixed sample tracks</h3><p>Set a sample track to <em>Fixed</em> under <em>Engines</em>: the track plays one sample. Change it on any step and every step follows; new steps get it too. If the track holds several samples, the menu lists them with their counts, like <em>Fixed Kick01 (12)</em>.</p></article>
+    <article><h3>Granular</h3><p>Set a sample track to <em>Granular</em> under <em>Engines</em> and the sample turns into a cloud of small grains. In View the track shows its own page: one knob, one parameter, and the cloud with every grain as a dot. The two left buttons switch between CLOUD and SOUND. Steps choose where in the sample and which note; filter and volume belong to the whole track, and a held step can lock its own sound values. Hold <kbd>Shift</kbd> and turn a field to let an LFO move it.</p></article>
+    <article><h3>Filter types</h3><p>On the filter page, turn the encoder to pick a filter for the track: <em>Classic 12dB</em> (the original), <em>Steep 24dB</em>, <em>Ladder</em>, <em>Band / Notch</em>, <em>MS-20</em> or <em>Vowel</em>.</p></article>
+    <article><h3>New knob pages</h3><p>On audio tracks, each knob pair shows both parameters with a large value and a picture of what it does: stereo position, filter curve, room, echoes or waveform. MIDI tracks keep the original pages.</p></article>
+    <article><h3>Menu in tabs</h3><p>The main menu now has four tabs: Menu, Engines, USB and envyu. Switch them with the two buttons left of the display.</p></article>
+    <article><h3>Norns Mode</h3><p>Use the Play as grid and knobs for monome norns: menu <em>envyu &gt; Norns Mode</em> on the Play, plus the mod <a href="https://github.com/envyuu/play-norns" rel="noopener">play-norns</a> on the norns. Every script works: pads are the grid, the knobs control the script's parameters.</p></article>
+    <article><h3>Cold start fix</h3><p>USB is available right after switching the Play on.</p></article>
+  </div>
 </section>
 
 <section id="slicer">
@@ -78,7 +119,7 @@
 
 <section id="usb">
   <h2>USB audio</h2>
-  <p class="sub">A new <em>USB Audio</em> page in the main menu turns the Play into an audio interface. The device reconnects to the computer when you change <em>Audio Out</em>.</p>
+  <p class="sub">The <em>USB</em> tab in the main menu turns the Play into an audio interface. The device reconnects to the computer when you change <em>Audio Out</em>.</p>
   <div class="lab">
     <div class="controls">
       <figure class="stage"><div class="pd" id="usbDisp"></div><figcaption>Simulated display</figcaption></figure>
@@ -124,7 +165,7 @@
       <li><strong>Hold about 1 s</strong>: USB recording on or off.</li>
       <li><kbd>Shift</kbd> + <kbd>Live Rec</kbd>: Undo, as before.</li>
       <li>Files go to <code>Samples/Live Recordings/Rec_NNN.wav</code> and appear as a sample in your project.</li>
-      <li>Up to 6 minutes per take. Choose Mono or Stereo under <em>Rec</em> on the USB Audio page.</li>
+      <li>Up to 6 minutes per take. Choose Mono or Stereo under <em>Rec</em> in the <em>USB</em> tab.</li>
       <li>A <code>!</code> in the status means samples were lost, usually a slow SD card.</li>
       <li><strong>New in 0.2:</strong> <em>Wait For Signal</em> starts on the first sound, <em>Pause On Silence</em> skips the gaps. A red REC pill shows time and level; a red message tells you when Audio Out is not set to Stereo + In.</li>
       <li><strong>Audio In</strong> page: delay and reverb send for the USB input (0 to 100%).</li>
@@ -201,17 +242,17 @@
 </section>
 
 <section id="new">
-  <h2>Also new in 0.2</h2>
+  <h2>Also from 0.2</h2>
   <p class="sub">Smaller things that add up.</p>
   <div class="newcards">
     <article><h3>Tap tempo</h3><p>Open the menu and touch the tempo knob in rhythm. From the sixth tap the tempo is set, and it stays steady. A pill shows the taps and the tempo.</p></article>
     <article><h3>Waveform for sample tracks</h3><p>Start, end, attack and decay are drawn over the sample while you turn the knobs, also while browsing samples.</p></article>
     <article><h3>Perform keeps your selection</h3><p>The track selection survives switching between Perform and the pattern (menu <em>Keep Selection</em>), and the mute pads flash on every hit in the color of the track's engine.</p></article>
-    <article><h3>Color Mode</h3><p>Pad colors for red-green and blue-yellow color blindness, in <em>envyu Settings</em>.</p></article>
+    <article><h3>Color Mode</h3><p>Pad colors for red-green and blue-yellow color blindness, in the <em>envyu</em> tab.</p></article>
     <article><h3>USB audio on Windows</h3><p>Uses the built-in Windows driver. If the Play doesn't show up as an audio device, see <a href="#help-windows">Troubleshooting</a> and tell us on GitHub.</p></article>
     <article><h3>Safety net</h3><p>The mod checks itself at every start. If its code is ever damaged, the Play starts as stock and you can simply install again.</p></article>
   </div>
-  <p class="foot">Menu: <em>Engines</em> and <em>USB Audio</em> sit in the main menu; <em>envyu Settings</em> holds Color Mode, Keep Selection and About.</p>
+  <p class="foot">Menu: <em>Engines</em>, <em>USB</em> and <em>envyu</em> are tabs of the main menu. <em>envyu</em> holds Color Mode, Keep Selection, Multi LFO, Norns Mode and About.</p>
 </section>
 
 <section id="install">
@@ -232,7 +273,7 @@
             <a class="btn primary" id="patchDl">Download patched firmware</a>
             <ol class="mini">
               <li>Copy it to the card's <code>Firmware</code> folder. Keep few files there: a device with 31 of them stopped at “Preparing”.</li>
-              <li>Install it from the firmware update menu. It takes about 35 seconds. Don't switch off.</li>
+              <li>Install it from the firmware update menu. It takes about 35 seconds. Don't switch off, and leave the card in.</li>
             </ol>
           </div>
           <div class="way">
@@ -245,7 +286,30 @@
         </div>
       </div>
     </li>
-    <li><strong>Switch the device off and on once</strong> after the install, to confirm it starts from cold.</li>
+    <li><strong>Leave it on for about a minute and a half.</strong> The first start looks like the original firmware. After about 20 seconds the Play installs the second part of the mod from the card and restarts by itself.</li>
+    <li><strong>When the main menu has an <em>envyu</em> tab, switch the device off and on once,</strong> to confirm it starts from cold.</li>
+    <li id="kit">
+      <strong>Install the DS kit</strong> (16 drum synth sounds, 0.7 MB). Your own sounds in <em>envyu DS User</em> stay untouched.
+      <div class="ways">
+        <div class="way">
+          <h3>Over USB <small>mod 0.3 installed</small></h3>
+          <button class="btn primary" id="kitGo" type="button">Connect the Play and copy the kit</button>
+          <div class="bar" id="kitBar" hidden><i></i></div>
+          <ol class="log" id="kitLog" aria-live="polite"></ol>
+          <p class="foot" id="kitNote">Copies the folder <em>0_envyu DS</em> into <em>Sample Packs</em> and checks every file. Sounds that are already there are skipped. Works in Chrome, Edge or Opera on a computer.</p>
+        </div>
+        <div class="way">
+          <h3>Download <small>any browser</small></h3>
+          <a class="btn primary" href="https://github.com/envyuu/play-envyu/releases/download/v0.3.0-beta/envyu-DS-Kit.zip" rel="noopener">Download envyu-DS-Kit.zip</a>
+          <ol class="mini">
+            <li>Unzip it. You get the folder <code>0_envyu DS</code>.</li>
+            <li>Put the SD card in your computer and copy that folder into <code>Sample Packs</code>. If an older <code>0_envyu DS</code> is there, replace it.</li>
+            <li>Card back in, switch on.</li>
+          </ol>
+        </div>
+      </div>
+      <p class="foot">Then, in a project: <em>Samples</em> &gt; <em>Load Sample Pack</em> &gt; <em>0_envyu DS</em>. Put a DS sound on a track and press <kbd>View</kbd>.</p>
+    </li>
   </ol>
   <div class="cols">
     <div class="panel"><h3>Going back</h3><p>Put only the original <code>.ppf</code> in <code>/Firmware</code> and install it from the update menu.</p>
@@ -274,7 +338,7 @@ python3 tools/play_upload.py update New.ppf</code></pre>
       <p class="foot">We can't test on Windows ourselves, so these steps come from user reports and the USB specs. Your feedback helps.</p>
       <ol>
         <li><strong>Look in the right place.</strong> Check <em>Settings → System → Sound → Input</em>, or record in Audacity. Cubase and other DAWs that only list ASIO drivers don't show class-compliant USB audio devices; in Cubase, choose the <em>Generic Low Latency ASIO Driver</em>.</li>
-        <li><strong>Start with Stereo.</strong> On the Play: menu <em>USB Audio</em> → <em>Audio Out</em> = <strong>Stereo</strong>. Unplug the cable and plug it in again.</li>
+        <li><strong>Start with Stereo.</strong> On the Play: menu <em>USB</em> → <em>Audio Out</em> = <strong>Stereo</strong>. Unplug the cable and plug it in again.</li>
         <li><strong>Let Windows forget the Play.</strong> Windows remembers settings from earlier firmware and may keep using them.
           <ol>
             <li>Unplug the Play.</li>
@@ -290,6 +354,11 @@ python3 tools/play_upload.py update New.ppf</code></pre>
     <details id="help-mac-multi">
       <summary>Mac: the Play shows up as two audio devices</summary>
       <p><em>Audio Out</em> is set to <em>Stereo+Multi (Win)</em> (from 0.2.1), which splits stereo and multitrack on purpose. Choose <strong>Stereo + Multi</strong> to get one device with all channels.</p>
+    </details>
+    <details>
+      <summary>After the install, the new menus are missing</summary>
+      <p>The first start looks like the original firmware. After about 20 seconds the Play installs the second part of the mod from the <code>.ppf</code> on the card and restarts by itself. Leave it on for about a minute and a half.</p>
+      <p>Still no <em>envyu</em> tab in the main menu? Check that the patched <code>.ppf</code> you installed is still in the card's <em>Firmware</em> folder, then switch the Play off and on and wait again. The same helps if it seems stuck for more than three minutes: the install of the second part simply starts over.</p>
     </details>
     <details id="help-update">
       <summary>The update stops at “Preparing”</summary>

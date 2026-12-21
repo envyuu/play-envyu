@@ -119,6 +119,9 @@ void tw_cover(uint32_t who, int on) {
         const volatile int32_t *w = (const volatile int32_t *)(uintptr_t)o;
         uint32_t fl = (uint32_t)w[3];
         int bar = (fl & 0x6000u) == 0x6000u && w[7] <= 4 && w[8] <= 0 && w[9] >= 300;   /* +0x1C x, +0x20 y, +0x24 Breite */
+        /* 14.12. (Geraet, Nutzer: „ce“ von „Wary Lettuce“ ragte in die REC-Pille): waehrend der Aufnahme auch die Kopfzeilen-Texte
+         * (am Geraet gelesen: Text-Widget, Flag 0x400, y = −2, x 10 / 310). Seitentexte liegen alle tiefer (y ≥ 25). */
+        if (!bar && (t->users & 2u) && (fl & 0x6000u) == 0u && (fl & 0x400u) && w[8] <= 0 && w[8] >= -4) bar = 1;
         if (t->users && bar && (fl & 1u)) { mgr_call(0x28u, k); t->cover |= 1u << k; changed = 1; }
         else if (!t->users && (t->cover & (1u << k))) { mgr_call(0x24u, k); changed = 1; }
     }

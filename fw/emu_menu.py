@@ -38,8 +38,8 @@ def cstr(dev, a, n=64):
 
 def main():
     ppf = sys.argv[1]
-    img = bytearray(max(images(ppf)[0]) + 1)
-    for a, v in images(ppf)[0].items(): img[a] = v
+    from check_ppf import with_ext
+    img = with_ext(ppf)                                    # 052: inkl. ext-Bereich ab 0xC3000
     here = os.path.dirname(os.path.abspath(__file__))
     nm = {l.split()[2]: int(l.split()[0], 16) for l in os.popen("arm-none-eabi-nm " + os.path.join(here, "fx.elf")) if len(l.split()) == 3}
     dev = Dev(img); uc = dev.uc
@@ -89,6 +89,12 @@ def main():
     alloc = lambda n: (lambda p: (heap.__setitem__("p", (p + n + 7) & ~7), uc.mem_write(p, bytes(n)), p)[2])(heap["p"])
     root = alloc(0x5C)
     call5(0x3350D, root, root, 0xA490C, 0, 0)                # Wurzel "Menu" (item == parent → nur Grundinit)
+    dev.w32(0x1FFF9A38, 0x5A5A5A5A)                          # 0.3 F10: ext gueltig → Engines/USB/envyu sind Reiter (mtab.c), Wurzel nur Firmware
+    s0 = alloc(0x5C); call5(nm["um_menu_hook"] | 1, s0, root, 0xA44E0, 0x36141, 0)
+    k0, n0 = page(root)
+    check(n0 == ["Settings"] and k0 == [s0], f"0.3 F10: mit ext nur die Firmware-Eintraege in der Wurzel ({n0})")
+    root = alloc(0x5C); call5(0x3350D, root, root, 0xA490C, 0, 0)
+    dev.w32(0x1FFF9A38, 0)                                   # ohne ext: alte Liste (Rueckfall)
     sett = alloc(0x5C)
     call5(nm["um_menu_hook"] | 1, sett, root, 0xA44E0, 0x36141, 0)
     b, e = dev.r32(root + 0x28), dev.r32(root + 0x2C)
@@ -96,6 +102,8 @@ def main():
     nb, ne = dev.r32(root + 0x34), dev.r32(root + 0x38)
     names = [cstr(dev, dev.r32(nb + 4 * i)) for i in range((ne - nb) // 4)]
     if names[:1] == ["Engines"]: kids, names = kids[1:], names[1:]   # 17.11.: Engines im Hauptmenue (nur mit Slicer-Zustand)
+    if names[:1] == ["LFO"]: kids, names = kids[1:], names[1:]   # 055: Seite LFO hinter Engines (lfo.c)
+    if names[:1] == ["Norns Mode"]: kids, names = kids[1:], names[1:]   # 053: Norns Mode hinter Engines (nm.c)
     check(len(kids) == 3 and names == ["USB Audio", "envyu Settings", "Settings"], f"Hauptmenue-Kinder (046): {names}")
     check(kids[2] == sett and dev.r32(kids[0] + 0x44) == nm["um_build"] | 1 and dev.r32(kids[1] + 0x44) == nm["env_build"] | 1
           and dev.r32(kids[2] + 0x44) == 0x36141 and dev.r32(kids[0] + 0x48) == 0, "Builder: USB Audio → um_build, envyu Settings → env_build, Settings unveraendert 0x36141")
@@ -103,10 +111,10 @@ def main():
     env = kids[1]
     dev.call(nm["env_build"] | 1, 0x1234, env)
     ek, en = page(env)
-    check(en == ["Color Mode", "Keep Selection", "About"], f"envyu Settings (ohne Slicer-Zustand): {en}")
+    check(en == ["Color Mode", "Keep Selection", "Multi LFO", "CPU Meter", "About"], f"envyu Settings (ohne Slicer-Zustand, 0.3: CPU Meter): {en}")
     check(dev.r32(ek[0]) == 0xA49CC and dev.r32(ek[0] + 0x38) == 0x1FFFB860 and dev.r32(ek[0] + 4) == env
-          and dev.r32(ek[1]) == 0xA49CC and dev.r32(ek[1] + 0x38) == 0x1FFF9A4C and dev.r32(ek[2]) == 0xA4928 and dev.r32(ek[2] + 0x44) == nm["ab_build"] | 1,
-          "Color Mode / Keep Selection = Enum-Zeilen (0x1FFFB860 / 0x1FFF9A4C), About = Unterseite → ab_build")
+          and dev.r32(ek[1]) == 0xA49CC and dev.r32(ek[1] + 0x38) == 0x1FFF9A4C and dev.r32(ek[2]) == 0xA49CC and dev.r32(ek[2] + 0x38) == 0x1FFF9A50 and dev.r32(ek[3]) == 0xA49CC and dev.r32(ek[3] + 0x38) == 0x1FFFAFE4 and dev.r32(ek[4]) == 0xA4928 and dev.r32(ek[4] + 0x44) == nm["ab_build"] | 1,
+          "Color Mode / Keep Selection / Multi LFO / CPU Meter = Enum-Zeilen (0x1FFFB860 / 0x1FFF9A4C / 0x1FFF9A50 / 0x1FFFAFE4), About = Unterseite → ab_build")
     usb = kids[0]
     dev.w32(MILLIS, 5000)
     dev.call(nm["um_build"] | 1, 0x1234, usb)
@@ -191,38 +199,41 @@ def main():
           f"17.11.: Hauptmenue beginnt mit Engines (→ sl_build): {names[:1]}")
     eng = kids[0]
     kids, names = kids[1:], names[1:]
+    check("LFO" not in names, f"055b: kein LFO im Hauptmenue (Reiter hinter FX): {names}")
+    check(names[:1] == ["Norns Mode"], f"053: Norns Mode direkt hinter Engines: {names[:1]}")
+    kids, names = kids[1:], names[1:]
     check(names == ["USB Audio", "envyu Settings", "Settings"] and kids[2] == sett, f"Hauptmenue-Kinder: {names}")
     env = kids[1]; dev.call(nm["env_build"] | 1, 0x1234, env)
     envk, en = page(env)
-    check(en == ["Color Mode", "Keep Selection", "About"], f"envyu Settings ohne Engines: {en}")
+    check(en == ["Color Mode", "Keep Selection", "Multi LFO", "CPU Meter", "About"], f"envyu Settings ohne Engines: {en}")
     dev.call(nm["sl_build"] | 1, 0x1234, eng)
     b, e = dev.r32(eng + 0x28), dev.r32(eng + 0x2C)
     items = [dev.r32(b + 4 * i) for i in range((e - b) // 4)]
     nb, ne = dev.r32(eng + 0x34), dev.r32(eng + 0x38)
     inames = [cstr(dev, dev.r32(nb + 4 * i)) for i in range((ne - nb) // 4)]
     check(inames == [f"Track {i}" for i in range(1, 9)], f"Seite Engines: {inames}")
-    modes = ["Normal", "Slicer"]   # 045: nur die Art, Slice-Zahl in View; Granular ausgeblendet
+    modes = ["Normal", "Slicer", "Granular", "Fixed"]   # 0.3: Granular wieder an, 056 Fixed   # 045: nur die Art, Slice-Zahl in View; Granular ausgeblendet
     allok = len(items) == 8
     for k, it in enumerate(items):
         vt = dev.r32(it)
-        ok = vt == 0xA49CC and dev.r32(it + 0x38) == 0x1FFFB840 + 4 * k and dev.r32(it + 0x3C) == 1
+        ok = vt == 0xA49CC and dev.r32(it + 0x38) == 0x1FFFB840 + 4 * k and dev.r32(it + 0x3C) == len(modes) - 1
         ok &= dev.r32(it + 0x1C) == 0x31A35 and dev.r32(it + 0x20) == nm["sl_changed"] | 1 and dev.r32(it + 0x14) == SL
         cnt = dev.call(dev.r32(vt + 7 * 4), it)
         txt = cstr(dev, dev.call(dev.r32(vt + 3 * 4), it))
         dev.call(dev.r32(vt + 5 * 4), it, 1); dev.call(nm["sl_kind_apply"] | 1)
         txt4 = cstr(dev, dev.call(dev.r32(vt + 3 * 4), it))
-        ok &= cnt == 2 and txt == "Normal" and txt4 == "Slicer" and dev.r32(SL + 4 + 4 * k) == 4
+        ok &= cnt == len(modes) and txt == "Normal" and txt4 == "Slicer" and dev.r32(SL + 4 + 4 * k) == 4
         lst = dev.call(dev.r32(vt + 8 * 4), it)
         ok &= [cstr(dev, dev.r32(lst + 4 * j)) for j in range(cnt)] == modes
         dev.call(dev.r32(vt + 5 * 4), it, 0); dev.call(nm["sl_kind_apply"] | 1)
         ok &= dev.r32(SL + 4 + 4 * k) == 0
         allok &= bool(ok)
-    check(allok, "8 Zeilen: vtable 0xA49CC, Wert@0x1FFFB840+4t, Normal/Slicer, Slicer → 16 Slices, Normal → 0")
+    check(allok, "8 Zeilen: vtable 0xA49CC, Wert@0x1FFFB840+4t, Normal/Slicer/Granular/Fixed, Slicer → 16 Slices, Normal → 0")
     dev.w32(MILLIS, 8888)
     dev.call(dev.r32(items[5] + 0x20), items[5] + 0x14, 1)
     check(dev.r32(SL + 0x6C) == 8888, "gespeicherter Invoker → sl_changed (t_change = millis)")
     print("E) 046: Seite \"About\" (nur lesbar)")
-    about = envk[2]
+    about = envk[4]
     check(dev.r32(about + 0x44) == nm["ab_build"] | 1, "Builder About → ab_build")
     hdr = nm["SN_HDR"]; crc = dev.r32(hdr + 8)
     dev.call(nm["ab_build"] | 1, 0x1234, about)
@@ -245,6 +256,14 @@ def main():
     t0 = dev.r32(UM + 0x4C)
     dev.call(dev.r32(items[1] + 0x20), items[1] + 0x14, 0)
     check(dev.r32(UM + 0x4C) == t0, "Auswahl in About aendert keine Einstellung (t_change unveraendert)")
+    print("16.12.: Menue Samples (echter SamplesMenu_build 0x33C3C + FUN_00033A04)")
+    dev.w32(0x1FFF9A38, 0x5A5A5A5A)                          # Wachposten GOOD (Weichen → unser Code)
+    n0 = len(page(about)[1]); dev.call(0x33C3D, 0x1234, about); sk, sn = page(about); sk, sn = sk[n0:], sn[n0:]
+    check(sn == ["View Sample Pool", "Load Sample Pack", "Load Files or Folders", "Load My DS Sounds", "Delete Unused Samples", "Delete Unused DS Kit"], f"Eintraege {sn}")
+    check(all(dev.r32(i) == 0xA4954 and dev.r32(i + 0x14) == 0x1234 and dev.r32(i + 0x1C) and dev.r32(i + 0x20) & 1 for i in sk) and dev.r32(sk[4] + 0x20) == 0x32F9D
+          and len({dev.r32(i + 0x20) for i in sk}) == 6, "alle als Aktion mit eigenem Rueckruf, Original unveraendert")
+    dev.w32(0x1FFF9A38, 0); n1 = len(page(about)[1]); dev.call(0x33C3D, 0x1234, about)
+    check(len(page(about)[1]) - n1 in (4, 6), f"Wachposten aus: {len(page(about)[1]) - n1} Eintraege")
     print(f"{checks} Pruefungen, {fails} Fehler")
     sys.exit(1 if fails else 0)
 

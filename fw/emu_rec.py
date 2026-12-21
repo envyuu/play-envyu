@@ -35,9 +35,8 @@ def cstr(dev, a):
 
 def main():
     ppf = sys.argv[1]
-    im = images(ppf)[0]
-    img = bytearray(max(im) + 1)
-    for a, v in im.items(): img[a] = v
+    from check_ppf import with_ext
+    img = with_ext(ppf)                                    # 052: inkl. ext-Bereich ab 0xC3000
     nm = {l.split()[2]: int(l.split()[0], 16) for l in os.popen("arm-none-eabi-nm " + os.path.join(HERE, "fx.elf")) if len(l.split()) == 3}
     dev = Dev(img); uc = dev.uc
     calls = []

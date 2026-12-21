@@ -8,11 +8,14 @@
  * Parameter aus den Spur-Slots (Perform und Steps wirken mit):
  *   Slot 8  Sample Start → Position · Slot 9 Sample End → Grain Size 5…1000 ms
  *   Slot 10 Attack, Slot 11 Decay → Huellkurve der Wolke bis 4 s. Decay 0 und 100 % = klingt durch (bis zum naechsten Step, Pad los, Stop).
- * Je Spur (gr_cfg_t): Grains, Window, Spray, Pitch Spray, Scan, LFO (Rate, Depth, Ziel Position/Spray/Size/Pitch).
+ * Je Spur (gr_cfg_t): Grains, Window, Spray, Pitch Spray, Scan, Speed, Rate. 0.3: eigener LFO entfernt → globale LFOs (lfo_gr).
  * Tonhoehe und Lautstaerke wie im Original. Richtung aus dem Menue bzw. Play Mode.
  */
 #include <stdint.h>
 #include "slicer.h"
+int ds_fw_update(uint8_t *st);   /* 052: dsfw.c – 0, solange der DS-Code (ext, 0xC3000+) nicht geladen ist */
+void ds_fw_init(void);
+int32_t lfo_gr(uint32_t t, uint32_t k, int32_t base, int32_t lo, int32_t hi) __attribute__((weak));   /* 0.3: lfo.c */
 
 #ifdef HOST_TEST
 extern uint8_t host_sl_ram[];
@@ -78,10 +81,13 @@ void gr_params(gr_par_t *p, int32_t v_pos, int32_t v_len, int32_t v_shape, int32
     if (f < MIN_FADE) f = MIN_FADE;
     if (f > p->glen / 2u) f = p->glen / 2u;
     p->fade = f;
-    p->spray = (uint32_t)v_spray * (FS / 2u) / 10000u;
+    { uint32_t x = (uint32_t)v_spray / 100u;               /* 10.12. (Nutzer: viel zu extrem): quadratisch, 18 % = ±16 ms, 50 % = ±125 ms, 100 % = ±0,5 s */
+      p->spray = x * x * (FS / 2u) / 10000u; }
     p->dirmode = dirmode;
     p->pspray = 0u;
-    p->rate = 100u;
+    p->iv = 0u;
+    p->jit = 0u;
+    p->xf = 0u;
     gr_set_count(p, 2u);
 }
 
@@ -91,19 +97,27 @@ void gr_params(gr_par_t *p, int32_t v_pos, int32_t v_len, int32_t v_shape, int32
 #else
 #define GR_PLAYING (*(volatile uint32_t *)0x1FFF9A04u)
 #endif
-void gr_set_playing(int playing) { GR_PLAYING = playing ? 1u : 0u; }
+void gr_set_playing(int playing) {
+    /* 10.12.: Scan laeuft ueber Steps weiter (Wolke wandert) und beginnt nur beim Start des Sequencers wieder an der Position */
+    if (playing && !GR_PLAYING && GRP) for (uint32_t t = 0; t < 8u; t++) { GRP[t].scan = 0; GRP[t].sdir = 0; }
+    GR_PLAYING = playing ? 1u : 0u;
+}
 int sv_steps_held_now(void) __attribute__((weak));
+uint32_t lfo_bpm_x10(void) __attribute__((weak));
 gr_t *gr_state(uint32_t t) { return GRP ? &GRP[t & 7u] : 0; }
 gr_cfg_t *gr_cfg(uint32_t t) { return CFG(t & 7u); }
 void gr_cfg_default(uint32_t t) {
     volatile gr_cfg_t *c = CFG(t & 7u);
-    c->n = 4; c->win = 50; c->spray = 0; c->pspray = 0; c->scan = 0; c->lrate = 12; c->ldepth = 0; c->ltgt = 0; c->pmode = 0; c->drone = 0; c->speed = 100; c->rate = 10;
+    c->n = 4; c->win = 50; c->spray = 0; c->pspray = 0; c->scan = 0; c->lrate = 12; c->ldepth = 0; c->ltgt = 0; c->pmode = 0; c->drone = 0; c->speed = 100; c->rate = 10; c->dens = GR_DENS_DEF; c->jit = 0; c->cdir = 0; c->nlen = 0;
 }
 
 /* 043: Nur beim Start (sl_init). Der Zeiger GRP steht im SRAM und ist nach dem Einschalten oder nach einer anderen Firmware NICHT definiert:
  * nie auswerten, immer neu anlegen. Der alte Code schrieb sonst an eine zufaellige Adresse, die Firmware startete nicht. */
 void gr_clear(void) {
     GR_PLAYING = 0u;                                     /* 044: SRAM ist beim Start nicht definiert */
+#ifndef HOST_TEST
+    ds_fw_init();                                        /* 050/052: DS-Zustand auf dem Heap anlegen (ext gültig, sonst laeuft hier nichts) */
+#endif
 #ifdef HOST_TEST
     if (GRP) { volatile uint8_t *h = (volatile uint8_t *)GRP; for (uint32_t i = 0; i < 8u * sizeof(gr_t); i++) h[i] = 0; }
     else
@@ -158,7 +172,25 @@ uint32_t gr_attack_blocks(int32_t v) {
     return b ? b : 1u;
 }
 
+/* 10.12.: Density 0…100 → Abstand in Samples: 0,5 Grains/s × 400^(x/100), also 0,5 … 200 Grains/s; 100 = 0 (so dicht wie moeglich) */
+uint32_t gr_dens_iv(uint32_t x) {
+    if (x >= 100u) return 0u;
+    uint32_t e = x * 5665u, ip = e >> 16, f = e & 0xFFFFu;    /* Exponent x·log2(400)/100 in Q16 */
+    uint32_t f2 = (f * f) >> 16, f3 = (f2 * f) >> 16, f4 = (f3 * f) >> 16;
+    uint32_t r = 65536u - ((f * 45426u) >> 16) + ((f2 * 15743u) >> 16) - ((f3 * 3638u) >> 16) + ((f4 * 630u) >> 16);   /* 2^-f */
+    return ((88200u * (r >> 4)) >> 12) >> ip;
+}
+/* Grains je Sekunde × 10 (Anzeige) */
+uint32_t gr_dens_gps10(uint32_t x) { uint32_t iv = gr_dens_iv(x); return iv ? (441000u + iv / 2u) / iv : 0u; }
+
+uint32_t gr_cdir(const volatile gr_cfg_t *c) {
+    if (c->cdir) return c->cdir > 3u ? 0u : c->cdir;
+    if (c->pmode >= 2u) return c->pmode;                     /* alt: Bounce/Walk lagen in pmode */
+    return c->scan < 0 ? 1u : 0u;                            /* alt: negativer Scan = rueckwaerts */
+}
+
 static uint32_t xr(gr_t *g) { uint32_t x = g->rnd; x ^= x << 13; x ^= x >> 17; x ^= x << 5; g->rnd = x ? x : 1u; return x; }
+static uint32_t xrj(gr_t *g) { uint32_t x = g->jrnd ? g->jrnd : 0x6A09E667u; x ^= x << 13; x ^= x >> 17; x ^= x << 5; g->jrnd = x ? x : 1u; return x; }   /* 10.12.: Jitter */
 
 static void spawn(gr_t *g, const gr_par_t *p) {
     uint32_t j = g->slot; g->slot = (uint8_t)((j + 1u) % p->n);
@@ -179,8 +211,10 @@ static void spawn(gr_t *g, const gr_par_t *p) {
     }
     uint32_t span = (uint32_t)(((uint64_t)p->glen * ginc) >> 16);
     if (d < 0) base += (int32_t)span;              /* rueckwaerts: von hinten zur Position hin */
-    if (base < 0) base = 0;
-    if ((uint32_t)base >= p->len) base = (int32_t)p->len - 1;
+    {                                              /* 0.3: Sample als Schleife – an den Enden weiter statt abschneiden */
+        int32_t L = (int32_t)p->len;
+        base %= L; if (base < 0) base += L;
+    }
     g->ipos[j] = base; g->frac[j] = 0; g->age[j] = 0; g->dir[j] = d; g->act[j] = 1;
     g->gl[j] = p->glen; g->gf[j] = p->fade; g->ginc[j] = ginc;
 }
@@ -193,10 +227,26 @@ static inline int32_t ssat16(int32_t x) {
 #endif
 }
 
+/* 0.3: Lesen als nahtlose Schleife. Schleifenlaenge L = p->len; die ersten xf Frames werden mit den Frames hinter L
+ * ueberblendet (Anfang ein, Ende aus) → beim Sprung von L−1 auf 0 laeuft das Signal stetig weiter (Ende → Anfang). */
+static inline int32_t loop_read(const int16_t *data, int32_t ip, uint32_t fr15, uint32_t L, uint32_t xf, uint32_t inv) {
+    int32_t s0 = data[ip], s1 = data[ip + 1];
+    int32_t s = s0 + (((s1 - s0) * (int32_t)fr15) >> 15);
+    if ((uint32_t)ip < xf) {
+        uint32_t i2 = (uint32_t)ip + L, i3 = i2 + 1u < L + xf ? i2 + 1u : i2;
+        int32_t t0 = data[i2], t1 = data[i3];
+        int32_t tl = t0 + (((t1 - t0) * (int32_t)fr15) >> 15);
+        int32_t w = (int32_t)(((xf - (uint32_t)ip) * inv) >> 15);   /* Gewicht des Endes, Q15: 1 bei ip = 0, 0 bei ip = xf */
+        s += ((tl - s) * w) >> 15;
+    }
+    return s;
+}
 /* Grain j fuer n Samples auf out addieren; Fenster abschnittsweise (Anstieg / voll / Abfall) mit konstanter Steigung */
 static void grain_run(gr_t *g, uint32_t j, const gr_par_t *p, int16_t *out, uint32_t n) {
     const int16_t *data = p->data;
-    const uint32_t lim = p->len - 1u, glen = g->gl[j], fade = g->gf[j];
+    const uint32_t xf = p->xf, L = xf ? p->len : p->len - 1u, glen = g->gl[j], fade = g->gf[j];   /* ohne Ueberblendung: letzter Frame nur Interpolationspartner */
+    const uint32_t inv = xf ? (1u << 30) / xf : 0u;
+    const int64_t Lq = (int64_t)L << 16;
     const int32_t winc = (int32_t)((1u << 30) / fade);                      /* Fenster Q30 (Summe zweier Fenster = 1 auf 2^-24 genau) */
     const int64_t sinc = g->dir[j] > 0 ? (int64_t)g->ginc[j] : -(int64_t)g->ginc[j];
     const int32_t gn = p->gain;
@@ -209,11 +259,9 @@ static void grain_run(gr_t *g, uint32_t j, const gr_par_t *p, int16_t *out, uint
         else { seg = glen - age; w = (int32_t)(glen - age) * winc; dw = -winc; }
         if (seg > n) seg = n;
         for (uint32_t k = 0; k < seg; k++) {
-            int32_t ip = (int32_t)(pos >> 16), s = 0;
-            if ((uint32_t)ip < lim) {
-                int32_t s0 = data[ip], s1 = data[ip + 1];
-                s = s0 + (((s1 - s0) * (int32_t)(((uint32_t)pos & 0xFFFFu) >> 1)) >> 15);
-            }
+            if (pos >= Lq) pos -= Lq; else if (pos < 0) pos += Lq;   /* Schritt <= 64 Frames, L >= 128 */
+            int32_t ip = (int32_t)(pos >> 16);
+            int32_t s = loop_read(data, ip, ((uint32_t)pos & 0xFFFFu) >> 1, L, xf, inv);
             s = (s * gn) >> 15;
             out[k] = (int16_t)ssat16(out[k] + ((s * (w >> 15)) >> 15));
             pos += sinc; w += dw;
@@ -227,13 +275,20 @@ static void grain_run(gr_t *g, uint32_t j, const gr_par_t *p, int16_t *out, uint
 /* n Samples Grain-Summe (ohne Pegel) nach out (Fenstersumme <= 1, gesaettigt) */
 void gr_render(gr_t *g, const gr_par_t *p, int16_t *out, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) out[i] = 0;
-    if (!p->data || p->len < 4u || p->glen < 2u * MIN_FADE) return;
+    if (!p->data || p->len < 128u || p->glen < 2u * MIN_FADE) return;
     uint32_t i = 0;
     while (i < n) {
         if (g->next == 0) {
             spawn(g, p);
-            uint32_t d = p->n > 1u ? (p->glen - p->fade) / (p->n - 1u) : p->glen;   /* bei 2 Grains: glen − fade wie bisher */
-            if (p->rate > 100u) d = d * p->rate / 100u;      /* 044: Grain Rate: mehr Abstand (d <= 44100, Rate <= 1000: passt in 32 Bit) */
+            uint32_t dmin = p->n > 1u ? (p->glen - p->fade) / (p->n - 1u) : p->glen;   /* bei 2 Grains: glen − fade wie bisher */
+            uint32_t d = p->iv > dmin ? p->iv : dmin;          /* 10.12.: Density = Wunschabstand, hoechstens so dicht wie Grains/Size */
+            if (p->jit && d > dmin / 2u) {                   /* 10.12.: Jitter: Abstand gemischt aus gleichmaessig und exponentiell (Regen) */
+                uint32_t x = xrj(g), lz = 0;   /* 10.12.: eigenes, je Note festes Muster */
+                while (lz < 6u && !(x & (0x80000000u >> lz))) lz++;   /* geometrisch, P(k) = 2^-(k+1) */
+                uint32_t eq = ((lz << 8) + ((x >> 8) & 0xFFu)) * 2u / 3u;   /* ~Exp(1) in Q8, Mittel ~1, hoechstens ~4,7 */
+                uint32_t dj = (d / 100u) * (100u - p->jit) + (((d / 100u) * p->jit * eq) >> 8);
+                d = dj > dmin ? dj : dmin;
+            }
             if (d < 32u) d = 32u;                            /* nie mehr als ein Grain je 32 Samples: begrenzt die Last */
             g->next = d;
         }
@@ -309,6 +364,9 @@ void gr_update(uint8_t *st) {
     volatile sl_t *s = SL;
     const int16_t *gt = GAIN_TAB;
     if (!gt) return;                                         /* wie TrackVoice_update */
+#ifndef HOST_TEST
+    if (ds_fw_update(st)) return;                            /* 050/052: DS-Sample (Signatur) → Drum-Synth rechnet die Stimme */
+#endif
     uint32_t t = 8u;
     if (s->magic == SL_MAGIC)
         for (uint32_t k = 0; k < 8u; k++) if (s->node[k] && s->node[k] + 0xD8u == (uint32_t)(uintptr_t)st) { t = k; break; }
@@ -320,7 +378,19 @@ void gr_update(uint8_t *st) {
     gr_t *g = gr_state(t);
     const volatile gr_cfg_t *c = CFG(t);
     /* 040: Neue Note reisst die Wolke nicht ab: laufende Grains klingen aus, Huelle laeuft vom jetzigen Pegel weiter. Drone: Scan laeuft weiter. */
-    if (st[0x54]) { g->rel = 0; g->rel2 = 0; g->stage = 0; if (!c->drone) { g->scan = 0; g->sdir = 0; } }
+    if (st[0x54]) {
+        g->rel = 0; g->rel2 = 0; g->stage = 0;              /* 10.12.: Scan NICHT zuruecksetzen – Wolke wandert ueber Steps weiter */
+        g->jrnd = 0x6A09E667u ^ (t * 0x9E3779B9u); g->next = 0u;   /* 10.12. (Nutzer): Jitter-Muster je Spur fest, erstes Korn genau auf dem Step → rhythmisch wiederholbar */
+        /* 10.12. (Nutzer: Knackser an jedem Step, nicht bei Drone): Sampler_start setzt +0x52 = 0 → Pegel faellt auf 0 und der
+           Knackschutz ersetzt den Ton 1,5 ms durch eine Rampe. Die Wolke laeuft aber durch: Pegel dort weiter, kein Offset. */
+        if (g->lvl) { *(int16_t *)(st + 0x52) = (int16_t)g->gip; st[0x54] = 0; }
+        /* 10.12.: Sample-Steps haben kein Note-Off: Notenlaenge aus Length (1/16 … 4 Takte, Next = bis zum naechsten Step) */
+        uint32_t b10 = lfo_bpm_x10 ? lfo_bpm_x10() : 0u;
+        if (b10 < 200u || b10 > 4000u) b10 = 1200u;
+        uint32_t nl = c->nlen < GR_NLEN_N ? c->nlen : 0u;
+        if (c->slen) { nl = (uint32_t)c->slen - 1u; if (nl > LK_MAXLEN) nl = LK_MAXLEN; ((gr_cfg_t *)(uintptr_t)c)->slen = 0u; }   /* 10.12.: Length-Lock des Steps (einmal) */
+        g->gate = nl >= 7u ? 0xFFFFFFFFu : (51680u / b10) << nl;   /* 15 s/BPM in Bloecken zu 128 Samples, je Stufe doppelt */
+    }
     /* 044: Bei gestopptem Sequencer klingt eine Wolke nur, solange Pad oder Step gehalten sind oder Drone an ist */
     if (!GR_PLAYING && !g->hold && !c->drone && !sv_steps_held_now()) g->rel2 = 1u;
     if (!g->live) gr_reset(g, 0x9E3779B9u ^ (uint32_t)(uintptr_t)st ^ s->n_begin);
@@ -328,42 +398,53 @@ void gr_update(uint8_t *st) {
     gr_par_t p;
     p.data = (const int16_t *)(uintptr_t)*(uint32_t *)(st + 0x1C);
     p.len = *(uint32_t *)(st + 0x24);
+    uint32_t xf = p.len / 8u;                                /* 0.3: Schleife mit Ueberblendung bis 50 ms am Uebergang Ende → Anfang */
+    if (xf > 2205u) xf = 2205u;
+    if (p.len < 1024u) xf = 0u;
+    if (xf) p.len -= xf;                                     /* Schleifenlaenge; die Daten reichen bis len + xf */
     p.inc = gr_f2q16(*(uint32_t *)(st + 0x3C));
     int32_t v_pos = slot_eval(node + 4 + 16 * 8), v_size = slot_eval(node + 4 + 16 * 9), v_spray = (int32_t)c->spray * 100;
-    /* LFO: einmal je Block */
-    g->lphase += gr_lfo_mhz(c->lrate) * 12466u;              /* 2^32 / (344,53 Bloecke/s × 1000) */
-    int32_t lv = c->ldepth ? gr_lfo_tri(g->lphase) * (int32_t)c->ldepth / 100 : 0;     /* -32768…32767 */
-    if (lv && c->ltgt == 1u) { int32_t y = v_spray + (lv + 32768) * 10000 / 65536 * (int32_t)c->ldepth / 100; v_spray = y > 10000 ? 10000 : y; }
-    if (lv && c->ltgt == 2u) { int32_t y = v_size + lv; v_size = y < 0 ? 0 : y > 0x7FFF ? 0x7FFF : y; }
-    gr_params(&p, v_pos, v_size, (int32_t)c->win * 100, v_spray, c->pmode == 1u ? 3 : c->pmode ? 0 : s->mode[t] - SL_GRAN);
-    gr_set_count(&p, c->n);
-    p.pspray = c->pspray;
-    p.rate = (uint32_t)(c->rate ? c->rate : 10u) * 10u;
-    if (c->speed && c->speed != 100u) {                      /* 044: Grain Speed: Grains laufen langsamer oder schneller */
-        p.inc = (uint32_t)(((uint64_t)p.inc * c->speed) >> 7) * 128u / 100u;
+    /* 0.3: globale LFOs (Seite „Grain“, Shift + Drehen) statt eigenem Granular-LFO; ohne Zuweisung unveraendert */
+    uint32_t cd = gr_cdir(c);
+    int32_t v_win = c->win, v_jit = c->jit <= 100u ? c->jit : 100, v_n = c->n;
+    int32_t v_psp = c->pspray, v_scan = c->scan < 0 ? -c->scan : c->scan, v_speed = c->speed ? c->speed : 100, v_dens = c->dens <= 100u ? c->dens : GR_DENS_DEF;
+    if (lfo_gr) {
+        v_pos = lfo_gr(t, 0u, v_pos, 0, 0x7FFF);
+        v_size = lfo_gr(t, 1u, v_size, 0, 0x7FFF);
+        v_spray = lfo_gr(t, 2u, v_spray, 0, 10000);
+        v_psp = lfo_gr(t, 3u, v_psp, 0, 24);
+        v_scan = lfo_gr(t, 4u, v_scan, 0, 100);
+        v_speed = lfo_gr(t, 5u, v_speed, 5, 200);
+        v_dens = lfo_gr(t, 6u, v_dens, 0, 100);
+        v_win = lfo_gr(t, 7u, v_win, 0, 100);               /* 15.12. F17: + Shape, Jitter, Grains */
+        v_jit = lfo_gr(t, 8u, v_jit, 0, 100);
+        v_n = lfo_gr(t, 9u, v_n, 1, 8);
+    }
+    gr_params(&p, v_pos, v_size, v_win * 100, v_spray, c->pmode == 1u ? 3 : s->mode[t] - SL_GRAN);   /* Grain Dir: Menue-Modus oder Random */
+    gr_set_count(&p, (uint32_t)v_n);
+    p.xf = xf;
+    p.pspray = (uint32_t)v_psp;
+    p.iv = gr_dens_iv((uint32_t)v_dens);
+    p.jit = (uint32_t)v_jit;
+    const uint32_t sinc = p.inc;                             /* 10.12.: Scan relativ zum Sample (Note), nicht zu Speed */
+    if (v_speed != 100) {                                    /* 044: Grain Speed: Grains laufen langsamer oder schneller */
+        p.inc = (uint32_t)(((uint64_t)p.inc * (uint32_t)v_speed) >> 7) * 128u / 100u;
         if (p.inc > MAX_INC) p.inc = MAX_INC;
     }
-    if (lv && c->ltgt == 3u) { int32_t k = lv * 12 / 32768; p.inc = (uint32_t)(((uint64_t)p.inc * semi_ratio(k)) >> 16); if (p.inc > MAX_INC) p.inc = MAX_INC; }
-    if (lv && c->ltgt == 0u) {                               /* Position: bis +/- halbes Sample bei Depth 100 */
-        int64_t off = ((int64_t)p.len * lv) >> 16;
-        int64_t cn = (int64_t)p.center + off;
-        for (uint32_t q = 0; cn < 0 && q < 4u; q++) cn += p.len;
-        for (uint32_t q = 0; cn >= (int64_t)p.len && q < 4u; q++) cn -= p.len;
-        p.center = (cn < 0 || cn >= (int64_t)p.len) ? 0u : (uint32_t)cn;
-    }
-    if (c->scan || c->pmode == 3u) {                         /* Scan: wandert rund; Bounce: pendelt zwischen den Enden; Walk: driftet zufaellig */
-        int32_t step = (int32_t)(p.inc >> 9) * c->scan / 100;   /* Frames je Block: 128 × Schrittweite bei 100 % */
-        if (c->pmode == 3u) {
-            int32_t mag = (c->scan < 0 ? -c->scan : c->scan) + 5;
+    if (v_scan || cd == 3u) {                                /* Scan: wandert rund (Forward/Backward); Bounce: pendelt; Walk: driftet zufaellig */
+        int32_t step = (int32_t)(sinc >> 9) * v_scan / 100;   /* Frames je Block: 128 × Schrittweite bei 100 % */
+        if (cd == 3u) {                                      /* 10.12. (Nutzer: extremer): bis 3× so weite Spruenge */
+            int32_t mag = 5 + v_scan * 3;
             int32_t rr = (int32_t)(xr(g) & 0xFFFFu) - 0x8000;
-            step = (int32_t)(p.inc >> 9) * mag / 100 * rr / 0x4000;
+            step = (int32_t)(sinc >> 9) * mag / 100 * rr / 0x4000;
         }
-        if (c->pmode == 2u && g->sdir) step = -step;
+        if (cd == 1u) step = -step;
+        if (cd == 2u && g->sdir) step = -step;
         /* 042: scan ist vorzeichenbehaftet (Bounce legt negative Versaetze ab). Ausserhalb des Samples → neu anfangen: nie lange Schleifen im Audio-Interrupt. */
         int32_t sc0 = (int32_t)g->scan;
         if (sc0 <= -(int32_t)p.len || sc0 >= (int32_t)p.len) sc0 = 0;
         int64_t sc = (int64_t)sc0 + step;
-        if (c->pmode == 2u) {                                /* Bounce: an den Enden umkehren */
+        if (cd == 2u) {                                      /* Bounce: an den Enden umkehren */
             int64_t abs_ = (int64_t)p.center + sc;
             if (abs_ < 0) { sc = -(int64_t)p.center; g->sdir ^= 1u; }
             else if (abs_ >= (int64_t)p.len) { sc = (int64_t)p.len - 1 - (int64_t)p.center; g->sdir ^= 1u; }
@@ -384,18 +465,21 @@ void gr_update(uint8_t *st) {
     gr_render(g, &p, out, 128u);
     {                                                        /* 039: Huellkurve der Wolke, je Block linear */
         int32_t dv = slot_eval(node + 4 + 16 * 11);
-        uint32_t ab = gr_attack_blocks(slot_eval(node + 4 + 16 * 10)), db = dv >= 10000 ? 0u : gr_attack_blocks(dv);   /* 100 % = klingt durch */
+        uint32_t ab = gr_attack_blocks(slot_eval(node + 4 + 16 * 10)), db = gr_attack_blocks(dv);   /* 10.12.: Decay = Ausklingen nach Notenende */
+        int sus = g->hold || c->drone || (sv_steps_held_now && sv_steps_held_now());   /* Pad, Drone oder gehaltener Step: Note dauert an */
+        if (g->gate) g->gate--;
+        if (!sus && !g->gate && g->stage < 2u) g->stage = 2u;   /* Notenende (auch mitten im Attack: von dort ausklingen) */
         uint32_t l0 = g->lvl, l1 = l0;
         if (g->rel2 || g->stage == 2u) {
             g->stage = 2u;
-            uint32_t rb = db ? db : 7u;                      /* Pad losgelassen, Decay 0: 20 ms */
+            uint32_t rb = db > 7u ? db : 7u;                 /* Decay 0: 20 ms, 100 %: 4 s */
             uint32_t dd = 65536u / rb;
             l1 = l0 > dd ? l0 - dd : 0u;
         } else if (g->stage == 0u) {
             uint32_t da = ab ? 65536u / ab : 65536u;
             l1 = l0 + da >= 65536u ? 65536u : l0 + da;
             if (l1 >= 65536u) g->stage = 1u;
-        } else if (db && !g->hold && !c->drone) g->stage = 2u; /* ab jetzt ausklingen; Pad gehalten oder Drone: bleibt */
+        }
         g->lvl = l1;
         int32_t dl = ((int32_t)l1 - (int32_t)l0) / 128, lv2 = (int32_t)l0;
         for (uint32_t i = 0; i < 128u; i++) { out[i] = (int16_t)(((int32_t)out[i] * (lv2 >> 1)) >> 15); lv2 += dl; }
@@ -416,6 +500,7 @@ void gr_update(uint8_t *st) {
         gi += d;
     }
     *(int16_t *)(st + 0x52) = (int16_t)gi;
+    g->gip = gi;
     if (st[0x54]) {                                          /* Knackschutz beim Neustart wie im Original */
         int32_t a = *(int16_t *)(st + 0x56);
         if (a) {
@@ -435,7 +520,7 @@ void gr_update(uint8_t *st) {
     }
     *(int16_t *)(st + 0x56) = out[127];
     st[0x54] = 0;
-    g->blocks++; s->n_gr++;
+    s->n_gr++;
     TRANSMIT(st, blk, 0u);
     BLOCK_FREE(blk);
 }

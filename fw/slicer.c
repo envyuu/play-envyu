@@ -121,7 +121,7 @@ void arp_init(void);                                  /* arp.c (ruft ParamDefs_c
 #define FR_NO_PATH   5
 #define PAT_TRACKS   (8u * 0xBA8u)
 
-static const uint16_t SLICES[SL_NMODES] = { 0, 4, 8, 12, 16, 24, 32, 48, 64, 0, 0, 0 };
+static const uint16_t SLICES[SL_NMODES] = { 0, 4, 8, 12, 16, 24, 32, 48, 64, 0, 0, 0, 0 };
 uint32_t sl_slices(int32_t m) { return (m >= 0 && m < SL_NMODES) ? SLICES[m] : 0u; }
 #if defined(WITH_GRANULAR) || defined(HOST_TEST)
 int sl_is_granular(int32_t m) { return m >= SL_GRAN && m < SL_NMENU; }
@@ -186,6 +186,8 @@ void sl_reset(void) {
     s->magic = SL_MAGIC;
 }
 
+void lfo_reset(void) __attribute__((weak));
+void nm_reset(void) __attribute__((weak));
 __attribute__((used, section(".text.entry_slinit")))
 void sl_init(void) {
     ARP_INIT();                         /* ParamDefs_ctor + Arp (Patch 014), unveraendert */
@@ -195,6 +197,8 @@ void sl_init(void) {
     lr_reset();
     tt_reset();                         /* 045: Tap Tempo */
     hd_reset();                         /* 045: Kopfzeile */
+    if (lfo_reset) lfo_reset();         /* 055g: Heap-Zeiger aus dem letzten Lauf verwerfen */
+    if (nm_reset) nm_reset();
     fmt_install();
 }
 
@@ -252,6 +256,22 @@ int *sl_track_ctx(uint32_t t) {
     return c;
 }
 #endif
+/* 0.3: Spurwerte der Granular-Spuren (fixed.c, ext) */
+int gtv_is(uint32_t idx) __attribute__((weak));
+int gtv_has(uint32_t t, uint32_t idx, int32_t *x) __attribute__((weak));
+int32_t gtv_get(uint32_t t, uint32_t idx, int32_t step_v) __attribute__((weak));
+void gtv_reset(void) __attribute__((weak));
+int gtv_cfg_line(const char *b, uint32_t len) __attribute__((weak));
+uint32_t gtv_cfg_write(char *b, uint32_t n, uint32_t max) __attribute__((weak));
+static int gtv_track(uint32_t t, uint32_t idx, int32_t *x) { return gtv_has && t < 8u && sl_is_granular(SL->mode[t]) && gtv_has(t, idx, x); }
+/* alle gesetzten Spurwerte in die Slots (Abspielen, Knob, Vorhoeren) */
+void sl_tv_apply(uint32_t t, int *c) {
+    if (!c) c = sl_track_ctx(t);
+    if (!c) return;
+    for (uint32_t i = 0; i < 22u; i++) { int32_t x; if (gtv_track(t, i, &x)) TP_WRITE(c, i, x); }
+}
+/* 0.3: ein Parameter live in die Slots der Spur (Granular-Seite) */
+void sl_live_param(uint32_t t, uint32_t idx, int32_t x) { int *c = sl_track_ctx(t); if (c && idx < 22u) TP_WRITE(c, idx, x); }
 /* Vorhoeren: Werte des Standard-Steps (Vorlage) in die Slots */
 void sl_preview_params(uint32_t t) {
     static const uint8_t L[SV_PV_N] = { 0, 1, 2, 3, 4, 5, 7, 8, 12, 13, 14 };
@@ -261,9 +281,12 @@ void sl_preview_params(uint32_t t) {
     }
     if (!c) return;
     for (uint32_t i = 0; i < SV_PV_N; i++) {             /* nur Gesetztes: ein leerer Standard-Step darf das Pad nicht stumm schalten */
+        int32_t y;
+        if (gtv_track(t, L[i], &y)) continue;            /* 0.3: Granular – Spurwert gilt, nicht die Vorlage */
         int32_t x = wv_touched_param(L[i]);
         if (x != -32768) TP_WRITE(c, L[i], x);
     }
+    sl_tv_apply(t, c);
 }
 static void sl_begin_track(uint32_t t, int *ctx) {
     if (!sl_slices(SL->mode[t]) && !sl_is_granular(SL->mode[t])) return;
@@ -272,6 +295,7 @@ static void sl_begin_track(uint32_t t, int *ctx) {
     }
     int32_t smp = sv_sample(t);
     if (smp >= 0) slot_write(ctx, 7u, smp);
+    if (sl_is_granular(SL->mode[t])) sl_tv_apply(t, ctx);   /* 0.3: auch fuer Werte, die der Step nicht setzt */
 }
 
 /* vtable 0xAA338 +0x4C (Original: bx lr), Aufruf in MidiTrack_resolveEvent direkt vor der Parameterschleife */
@@ -284,6 +308,7 @@ void sl_begin(int *step, int *ctx, uint8_t *ev) {
     s->have10[t] = 0;
     s->node[t] = (uint32_t)ctx[0];
     s->n_begin++;
+    if (sl_is_granular(s->mode[t])) { gr_cfg_t *c_ = gr_cfg(t); if (c_) c_->slen = (uint8_t)(step ? lk_bits((uintptr_t)step) & 7u : 0u); }   /* 10.12.: Length-Lock */
     sl_begin_track(t, ctx);
 }
 
@@ -300,9 +325,16 @@ int32_t sv_track_sample(uint32_t t) __attribute__((weak));   /* 17.11. slview.c:
 #define TRACK_SMP(t) (sv_track_sample ? sv_track_sample(t) : sv_sample(t))
 uint32_t sl_param_hook(int *step, uint32_t idx, int *ctx, uint8_t *ev) {
     uint32_t v = GET_PARAM(step, idx, ctx, ev);
-    if (idx != P_START && idx != P_END && idx != 9u) return v;
     volatile sl_t *s = SL;
     if (s->magic != SL_MAGIC) return v;
+    if (gtv_get && gtv_is(idx)) {                        /* 0.3: Granular – Klangwerte der Spur statt des Steps */
+        uint32_t tg = ctx_track(ctx);
+        if (tg < 8u && sl_is_granular(s->mode[tg])) {
+            if (step && lk_locked((uintptr_t)step, idx)) return v;   /* 10.12.: Step-Lock – Wert des Steps statt der Spur */
+            return (uint32_t)gtv_get(tg, idx, (int32_t)(int16_t)v);
+        }
+    }
+    if (idx != P_START && idx != P_END && idx != 9u) return v;
     uint32_t t = ctx_track(ctx);
     if (t >= 8u) return v;
     uint32_t n = sl_slices(s->mode[t]);
@@ -312,6 +344,7 @@ uint32_t sl_param_hook(int *step, uint32_t idx, int *ctx, uint8_t *ev) {
     if (step && (uintptr_t)step == *(const volatile uint32_t *)(0x1FFF450Cu + 0x7Cu) && sv_page_track() != t && !sv_audition_pending(t)) return v;
 #endif
     if (idx == 9u && sl_is_granular(s->mode[t])) { int32_t sg = TRACK_SMP(t); return sg >= 0 ? (uint32_t)sg : v; }   /* 039 */
+    if (idx == 9u && s->mode[t] == SL_FIXED) { int32_t sf = sv_sample(t); return sf >= 0 ? (uint32_t)sf : v; }   /* 056: Fixed */
     if (!n) return v;
     int32_t v10, gate, st, en;
     uint32_t had = s->have10[t];
@@ -498,7 +531,7 @@ static void fmt_install(void) {
 static const char PAGE_NAME[] = "Engines";
 static const char *const N_MODE[SL_NMODES] = {
     "Normal", "Slicer 4", "Slicer 8", "Slicer 12", "Slicer 16", "Slicer 24", "Slicer 32", "Slicer 48", "Slicer 64",
-    "Granular", "Granular Rev", "Granular P-P" };
+    "Granular", "Granular Rev", "Granular P-P", "Fixed" };
 const char *sl_mode_name(int32_t m) { return (m >= 0 && m < SL_NMODES) ? N_MODE[m] : ""; }
 static const char *const N_TRACK[8] = { "Track 1", "Track 2", "Track 3", "Track 4", "Track 5", "Track 6", "Track 7", "Track 8" };
 
@@ -517,12 +550,25 @@ __attribute__((weak)) int32_t host_menu_kind[8];
 #define N_KINDS 2u
 #endif
 static const char *const N_KIND[3] = { "Normal", "Slicer", "Granular" };
-static int32_t kind_of(int32_t m) { return sl_is_granular(m) ? 2 : sl_slices(m) ? 1 : 0; }
+/* 056: hinter den Arten folgt „Fixed“ (fixed.c baut je Spur die Liste: „Fixed“ oder „Fixed Kick01 (12)“ …) */
+void fx_poll(void) __attribute__((weak));
+uint32_t fx_menu(uint32_t t, const char *const *base, uint32_t nb, const char *const **list, int32_t *cur) __attribute__((weak));
+int fx_menu_applied(uint32_t t, int32_t k) __attribute__((weak));
+void fx_enter(uint32_t t, uint32_t c) __attribute__((weak));
+static int32_t kind_of(int32_t m) { return m == SL_FIXED ? (int32_t)N_KINDS : sl_is_granular(m) ? 2 : sl_slices(m) ? 1 : 0; }
 void sl_kind_apply(void) {
     volatile sl_t *s = SL;
     for (uint32_t t = 0; t < 8u; t++) {
         int32_t k = MENU_KIND[t];
-        if (k < 0 || k >= (int32_t)N_KINDS || k == kind_of(s->mode[t])) continue;
+        if (k < 0) continue;
+        if (k >= (int32_t)N_KINDS) {                      /* 056: Fixed (k − N_KINDS = Auswahl) */
+            if (!fx_enter || (fx_menu_applied && fx_menu_applied(t, k))) continue;
+            s->mode[t] = SL_FIXED;
+            fx_enter(t, (uint32_t)(k - (int32_t)N_KINDS));
+            continue;
+        }
+        if (fx_menu_applied) fx_menu_applied(t, k);
+        if (k == kind_of(s->mode[t])) continue;
         s->mode[t] = k == 0 ? 0 : k == 1 ? 4 : SL_GRAN;
     }
 }
@@ -533,12 +579,16 @@ void sl_build(void *menu, void *parent) {
     volatile sl_t *s = SL;
     if (s->magic != SL_MAGIC) return;
     for (uint32_t t = 0; t < 8u; t++) {
-        MENU_KIND[t] = kind_of(s->mode[t]);
+        int32_t cur = kind_of(s->mode[t]);
+        const char *const *list = N_KIND; uint32_t n = N_KINDS;
+        if (fx_menu) n = fx_menu(t, N_KIND, N_KINDS, &list, &cur);   /* 056 */
+        else if (cur >= (int32_t)N_KINDS) cur = 0;
+        MENU_KIND[t] = cur;
         stdfn_t fn;
         fn.store[0] = (uint32_t)(uintptr_t)(void *)s; fn.store[1] = 0;
         fn.manager = FN_MANAGER; fn.invoker = FNADDR(sl_changed);
         void *it = HEAP_ALLOC(0x60u);
-        if (it) ENUM_ITEM(it, parent, N_TRACK[t], (int32_t *)(uintptr_t)&MENU_KIND[t], N_KINDS - 1u, N_KIND, &fn);
+        if (it) ENUM_ITEM(it, parent, N_TRACK[t], (int32_t *)(uintptr_t)&MENU_KIND[t], n - 1u, list, &fn);
     }
 }
 
@@ -563,6 +613,13 @@ static uint32_t cfg_u(char *b, uint32_t n, uint32_t v) { char t[10]; uint32_t k 
 static const char WS_DIR[] = "workspace";
 static const char LEGACY[] = "/engines.cfg";
 
+int lfo_cfg_line(const char *b, uint32_t len) __attribute__((weak));        /* 055: Ln=… An=… */
+void lfo_cfg_reset(void) __attribute__((weak));
+void ds_ed_reset(void) __attribute__((weak));           /* 15.12.: dssave.c */
+uint32_t lfo_cfg_write(char *b, uint32_t n, uint32_t max) __attribute__((weak));
+int flt_cfg_line(const char *b, uint32_t len) __attribute__((weak));        /* 0.3 (11.12.): F=Spur:Typ,… (filter.c) */
+void flt_cfg_reset(void) __attribute__((weak));
+uint32_t flt_cfg_write(char *b, uint32_t n, uint32_t max) __attribute__((weak));
 static void parse_cfg(const char *b, uint32_t n) {
     volatile sl_t *s = SL;
     uint32_t i = 0;
@@ -571,8 +628,11 @@ static void parse_cfg(const char *b, uint32_t n) {
         while (i < n && b[i] != '\n') i++;
         uint32_t e = i++;
         if (e > st && b[e - 1] == '\r') e--;
+        if (lfo_cfg_line && lfo_cfg_line(b + st, e - st)) continue;
+        if (gtv_cfg_line && gtv_cfg_line(b + st, e - st)) continue;   /* 0.3: V<Spur>=… */
+        if (flt_cfg_line && flt_cfg_line(b + st, e - st)) continue;   /* 0.3: F=… */
         {                                                    /* 029: Spurwerte gT= aT= dT= oT= pT=; alte Zeilen sT.K= werden ignoriert */
-            const char *L = "gadopnwmehkicyxrlzusvj"; uint32_t li = SV_CFG_N;
+            const char *L = "gadopnwmehkicyxrlzusvjfqb"; uint32_t li = SV_CFG_N;
             for (uint32_t q = 0; q < SV_CFG_N; q++) if (e > st && b[st] == L[q]) li = q;
             if (li < SV_CFG_N && e - st >= 4u && e - st <= 10u && b[st + 1] >= '1' && b[st + 1] <= '8' && b[st + 2] == '=') {
                 uint32_t q = st + 3u; int neg = 0; int32_t x = 0; uint32_t d = 0;
@@ -617,17 +677,38 @@ static uint32_t cat_path(char *p, uint32_t n, const char *dir, const char *sub, 
     return i;
 }
 
+/* 10.12. (Geraet: saves 0, save_err 4): fx_t (4400 B) zerstueckelt den Heap, MALLOC(4096) scheiterte → engines.cfg wurde weder
+ * gespeichert noch geladen (Sample, Spurwerte, LFOs weg). Jetzt der groesste Puffer, der passt; Lesen in Stuecken mit Zeilenuebertrag. */
+static char *cfg_buf(uint32_t *sz) {
+    for (uint32_t z = CFG_BUF; z >= 512u; z >>= 1) { char *b = (char *)MALLOC(z); if (b) { *sz = z; return b; } }
+    *sz = 0; return 0;
+}
 /* Datei lesen: 0 = gelesen, sonst FatFs-Code (bzw. 0x100 = kein Speicher/Pfad zu lang) */
 static int load_file(const char *path) {
     void *fil = MALLOC(FIL_SIZE);
-    char *buf = (char *)MALLOC(CFG_BUF);
+    uint32_t bs = 0;
+    char *buf = fil ? cfg_buf(&bs) : 0;
     int r = 0x100;
+    if (lfo_cfg_reset) lfo_cfg_reset();                      /* 055: Projekt ohne LFO-Zeilen → Standard */
+    if (gtv_reset) gtv_reset();                              /* 0.3: Spurwerte des Projekts */
+    if (flt_cfg_reset) flt_cfg_reset();                      /* 0.3: Filtertypen des Projekts */
     if (fil && buf) {
         for (uint32_t i = 0; i < FIL_SIZE; i++) ((volatile uint8_t *)fil)[i] = 0;
         r = F_OPEN(fil, path, FA_READ);
         if (r == 0) {
-            uint32_t br = 0;
-            if (F_READ(fil, buf, CFG_BUF - 1u, &br) == 0 && br < CFG_BUF) parse_cfg(buf, br);
+            uint32_t keep = 0, tot = 0;
+            for (uint32_t guard = 0; guard < 64u; guard++) {   /* hoechstens 64 Stuecke (Datei <= 32 KB) */
+                uint32_t br = 0;
+                if (F_READ(fil, buf + keep, bs - 1u - keep, &br) != 0) break;
+                uint32_t n = keep + br, cut = n;
+                tot += br;
+                if (br && n == bs - 1u) { while (cut && buf[cut - 1u] != '\n') cut--; if (!cut) cut = n; }   /* letzte ganze Zeile */
+                parse_cfg(buf, cut);
+                keep = n - cut;
+                for (uint32_t i = 0; i < keep; i++) buf[i] = buf[cut + i];
+                if (!br) break;
+            }
+            (void)tot;
             F_CLOSE(fil);
         }
     }
@@ -639,7 +720,8 @@ static int load_file(const char *path) {
 static int save_file(const char *path, const int32_t *snap) {
     static const char HDR[] = "# Polyend Play Engines (Patch 021/024): 0=Normal 1..8=Slicer 4/8/12/16/24/32/48/64 9=Granular 10=Granular Rev 11=Granular P-P\n";
     void *fil = MALLOC(FIL_SIZE);
-    char *buf = (char *)MALLOC(CFG_BUF);
+    uint32_t bs = 0;
+    char *buf = fil ? cfg_buf(&bs) : 0;
     int ok = 0;
     if (fil && buf) {
         uint32_t n = 0;
@@ -650,19 +732,19 @@ static int save_file(const char *path, const int32_t *snap) {
             buf[n++] = (char)('0' + snap[k] % 10); buf[n++] = '\n';
         }
         for (uint32_t t = 0; t < 8u; t++)                    /* 029: Spurwerte, nur wenn gesetzt */
-            for (uint32_t q = 0; q < SV_CFG_N && n + 16u < CFG_BUF; q++) {
+            for (uint32_t q = 0; q < SV_CFG_N && n + 16u < bs; q++) {
                 int32_t x = sv_cfg_get(t, q);
                 if (!x) continue;
-                buf[n++] = "gadopnwmehkicyxrlzusvj"[q]; buf[n++] = (char)('1' + t); buf[n++] = '=';
+                buf[n++] = "gadopnwmehkicyxrlzusvjfqb"[q]; buf[n++] = (char)('1' + t); buf[n++] = '=';
                 if (x < 0) { buf[n++] = '-'; x = -x; }
                 n = cfg_u(buf, n, (uint32_t)x); buf[n++] = '\n';
             }
         for (uint32_t t = 0; t < 8u; t++) {                  /* 12.11.: Handschnitte Cn=key,k:v,... */
             uint32_t n_ = sl_slices(SL->mode[t]);
-            if (!n_ || !sv_cut_any(t, n_) || n + 40u >= CFG_BUF) continue;
+            if (!n_ || !sv_cut_any(t, n_) || n + 40u >= bs) continue;
             buf[n++] = 'C'; buf[n++] = (char)('1' + t); buf[n++] = '=';
             n = cfg_u(buf, n, sv_cut_key(t, n_));
-            for (uint32_t k = 0; k < n_ && k < 32u && n + 16u < CFG_BUF; k++) {
+            for (uint32_t k = 0; k < n_ && k < 32u && n + 16u < bs; k++) {
                 int32_t x = sv_cut(t, k, n_);
                 if (!x) continue;
                 buf[n++] = ','; n = cfg_u(buf, n, k); buf[n++] = ':';
@@ -671,6 +753,9 @@ static int save_file(const char *path, const int32_t *snap) {
             }
             buf[n++] = '\n';
         }
+        if (lfo_cfg_write) n = lfo_cfg_write(buf, n, bs);   /* 055 */
+        if (gtv_cfg_write) n = gtv_cfg_write(buf, n, bs);   /* 0.3 */
+        if (flt_cfg_write) n = flt_cfg_write(buf, n, bs);   /* 0.3: Filtertypen */
         for (uint32_t i = 0; i < FIL_SIZE; i++) ((volatile uint8_t *)fil)[i] = 0;
         uint32_t bw = 0;
         int r = F_OPEN(fil, path, FA_WRITE_NEW);
@@ -723,14 +808,19 @@ void sl_new_project(void) {
     volatile sl_t *s = SL;
     if (s->magic != SL_MAGIC) return;
     for (uint32_t k = 0; k < 8u; k++) { s->mode[k] = 0; s->seen[k] = 0; s->saved[k] = -1; sv_clear_track(k); }
+    if (gtv_reset) gtv_reset();
+    if (flt_cfg_reset) flt_cfg_reset();                      /* 0.3: Filtertypen */
+    if (lfo_cfg_reset) lfo_cfg_reset();                      /* 15.12.: neues Projekt ohne die LFOs des alten */
     stop_granular_now();
     s->t_change = MILLIS() - SAVE_DELAY_MS;
     s->loaded = 1;
 }
 
 /* Sequencer-Stopp: Granular-Spuren blenden im naechsten Block aus (granular.c) */
+void lfo_transport(int playing) __attribute__((weak));   /* 055 */
 void sl_transport(int playing) {
     gr_set_playing(playing);
+    if (lfo_transport) lfo_transport(playing);
     if (SL->magic != SL_MAGIC || playing) return;
     for (uint32_t t = 0; t < 8u; t++) if (sl_is_granular(SL->mode[t]) && GR_STATE(t) && !gr_cfg(t)->drone) GR_STATE(t)->rel = 1;   /* Drone: laeuft bei Stop weiter */
 #ifndef HOST_TEST
@@ -754,6 +844,7 @@ static void save(void) {
 __attribute__((used, section(".text.entry_slload")))
 void sl_load_hook(void *ps, const char *path) {
     ((void (*)(void *, const char *))0x0001D505u)(ps, path);
+    if (ds_ed_reset) ds_ed_reset();                          /* 15.12.: DS-Aenderungen des alten Projekts vergessen */
     sl_load_dir(path, path[0] == 'w' && path[1] == 'o' && path[2] == 'r' && path[9] == 0);
 }
 /* 0x1DFF4 (FUN_0001def0, Projekt speichern): bl SamplePool_save(ps, pfad, x) als letzter Schritt */
@@ -767,6 +858,7 @@ uint32_t sl_save_hook(uint8_t *ps, const char *path, uint32_t x) {
 __attribute__((used, section(".text.entry_slnew")))
 void sl_new_hook(void *ps) {
     ((void (*)(void *))0x0001E269u)(ps);
+    if (ds_ed_reset) ds_ed_reset();
     sl_new_project();
 }
 /* vtable Engine 0xA99B4 +0x20 (FUN_00045ae4 setPlaying(engine, an, x)) */
@@ -777,6 +869,9 @@ void sl_play_hook(void *eng, int playing, uint32_t x) {
 }
 #endif
 
+#ifndef HOST_TEST
+void nm_poll(void) __attribute__((weak));   /* 053: Norns Mode (aus 048) */
+#endif
 /* Hauptschleife (loop_hook in usbup.c) */
 void sl_poll(void) {
     volatile sl_t *s = SL;
@@ -785,9 +880,11 @@ void sl_poll(void) {
     wv_poll();                          /* Patch 023: Waveform rechnen/hochladen (Hauptschleife) */
     lr_poll();                          /* Patch 023: Statusanzeige USB-Aufnahme */
     tt_poll();                          /* 045: Tap Tempo, Kopfzeile im Menue */
+    if (nm_poll) nm_poll();             /* 053: Norns Mode (Seite, LEDs) */
 #endif
     if (s->magic != SL_MAGIC) return;
     for (uint32_t k = 0; k < 8u; k++) s->mode[k] = SL_CLAMP_MODE(s->mode[k]);
+    if (fx_poll) fx_poll();                                  /* 056: Fixed-Spuren */
     if (!s->loaded) {                                        /* 024: gelesen wird im Lade-Hook; ohne ihn nach 20 s aufgeben */
         if (MILLIS() >= LOAD_GIVEUP_MS) s->loaded = 1;
         return;

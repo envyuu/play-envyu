@@ -45,10 +45,18 @@ def check(c, m):
     else: print("  ok   ", m)
 
 
-def load_ppf(fn):
+def load_ppf(fn, ext=True):
+    """052: Hauptbild (Rev A) + ext-Anhang ab 0xC3000, wie ihn ext_load auf dem Geraet schreibt.
+    ext=False: Flash dort leer (0xFF) → Sicherheitsnetz muss in den Original-Modus gehen."""
     im = images(fn)[0]
-    img = bytearray(max(im) + 1)
+    img = bytearray(b"\xff" * 0x100000)
     for a, v in im.items(): img[a] = v
+    if ext:
+        raw = open(fn, "rb").read(); i = raw.find(b";ENVYEXT 1 ")
+        if i >= 0:
+            lines = raw[i:].split(b"\r\n"); n = int(lines[0].split()[2], 16)
+            d = b"".join(bytes.fromhex(l[1:].decode()) for l in lines[1:1 + n // 32])
+            assert len(d) == n; img[0xC3000:0xC3000 + n] = d
     return img
 
 
@@ -59,9 +67,10 @@ class Emu:
         uc.mem_map(0x0, 0x100000); uc.mem_write(0, bytes(img[:0x100000]))
         uc.mem_write(STOP, b"\xfe\xe7" * 8)
         uc.mem_map(0x1FFF0000, 0x10000); uc.mem_map(0x20000000, 0x30000)
-        uc.mem_map(0xE0000000, 0x100000)
+        uc.mem_map(0xE0000000, 0x100000); uc.mem_map(0x40041000, 0x1000)   # 055g: System Register File
         uc.mem_write(0x1FFF1CA0, bytes(img[0xAEC30:0xAEC30 + 0x1A6C]))           # .data wie ResetHandler
         uc.mem_write(0x1FFFB000, bytes((i * 37 + 11) & 0xFF for i in range(0x1000)))   # SRAM_L-Muell
+        uc.mem_write(0x1FFF9A38, (0x5A5A5A5A).to_bytes(4, "little"))   # 052: Sicherheitsnetz-Merker GOOD (sonst Weichen → Original)
         self.uc = uc; self.heap = HEAP; self.sp = 0x2002F000
         uc.hook_add(UC_HOOK_CODE, self._heap, begin=0x56F5C, end=0x56F5D)       # Heap_alloc → Bump-Zeiger
         self.stubs = {}
@@ -169,7 +178,7 @@ def main():
     for a in LIT: want |= set(range(a, a + 4))
     want |= {0x3894E, 0x38DE6} | set(range(0x38DC0, 0x38DC4))
     for a in (0x3891C, 0x38AFC, 0x38C0C, 0x38D64, 0x38E70, 0x38B60, 0x38D5C): want |= set(range(a, a + 4))   # 11.11.: Audio-Liste, rz_*
-    want |= {0x38950, 0x38DE8}
+    want |= {0x38950, 0x38DE8} | set(range(0x38E24, 0x38E28))   # 11.12.: rz_view_hook (Randomize-Liste)
     check(set(diff) <= want, f"nur erwartete Bytes geaendert ({len(diff)} Byte)")
     check(all(struct.unpack_from("<I", img, a)[0] == NL for a in LIT), "6 Literale → NIS_LIST")
     check(img[0x3894E] == 14 and img[0x38DE6] == 14, "Grenzen 3 → 14 (045: + Note Length, Humanize, Octave Jump; 11.11.: + 5; 12.11.: + Scatter Steps)")

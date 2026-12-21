@@ -54,6 +54,7 @@ class Dev:
         uc.mem_write(0, bytes(img))
         uc.mem_write(STOP, b"\xfe\xe7" * 8)           # b .
         uc.mem_map(0x1FFF0000, 0x10000)
+        uc.mem_write(0x1FFF9A38, (0x5A5A5A5A).to_bytes(4, "little"))   # 052: Sicherheitsnetz-Merker GOOD
         uc.mem_map(0x20000000, 0x30000)
         uc.mem_map(0x40000000, 0x72000)
         self.hw = UsbHw()
@@ -132,8 +133,8 @@ def setup(bmrt, breq, wv, wi, wl): return struct.pack("<BBHHH", bmrt, breq, wv, 
 
 def main():
     ppf = sys.argv[1]
-    img = bytearray(max(images(ppf)[0]) + 1)
-    for a, v in images(ppf)[0].items(): img[a] = v
+    from check_ppf import with_ext
+    img = with_ext(ppf)                                    # 052: inkl. ext-Bereich ab 0xC3000
     nm = {l.split()[2]: int(l.split()[0], 16) for l in os.popen("arm-none-eabi-nm " +
           os.path.join(os.path.dirname(os.path.abspath(__file__)), "fx.elf")) if len(l.split()) == 3}
     dev = Dev(img)

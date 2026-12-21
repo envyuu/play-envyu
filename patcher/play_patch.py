@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sys
+import zlib
 
 FLASH_CONFIG = range(0x400, 0x410)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -103,6 +104,15 @@ def apply(raw, patches, payload_addr, payload):
     return b"\n".join(out)
 
 
+def ext_trailer(ext):
+    """Code the mod copies to 0xC3000+ itself on first start. The Play's updater ignores lines starting with ';'."""
+    if len(ext) % 32:
+        fail("ext image has an odd length")
+    lines = [b";ENVYEXT 1 %08X %08X" % (len(ext), zlib.crc32(ext) & 0xFFFFFFFF)]
+    lines += [b";" + ext[i:i + 32].hex().upper().encode() for i in range(0, len(ext), 32)]
+    return b"\r\n".join(lines) + b"\r\n"
+
+
 def main():
     ap = argparse.ArgumentParser(description="Apply the mod to your own stock Polyend Play firmware.")
     ap.add_argument("stock", help="official firmware .ppf, downloaded from Polyend")
@@ -111,7 +121,7 @@ def main():
     a = ap.parse_args()
 
     manifest = json.load(open(a.manifest))
-    if manifest.get("format") != 1:
+    if manifest.get("format") not in (1, 2):
         fail("unsupported manifest format")
 
     raw = open(a.stock, "rb").read()
@@ -129,6 +139,10 @@ def main():
         fail("manifest touches the flash configuration field; refusing")
 
     result = apply(raw, patches, payload_addr, payload)
+    if manifest.get("format") == 2:
+        if not result.endswith(b":00000001FF\r\n"):
+            fail("unexpected end of the firmware file")
+        result += ext_trailer(base64.b64decode(manifest["ext_base64"]))
     if hashlib.sha256(result).hexdigest() != manifest["output_sha256"]:
         fail("result does not match the tested build; nothing written")
     if os.path.exists(a.out):

@@ -17,6 +17,7 @@ int um_set(uint32_t k, int32_t v);
 uint8_t host_um_ram[0x100];
 int um_rec_wait(void); int um_rec_pause(void);
 uint8_t host_rs_ram[0x20];          /* 045: Wait For Signal / Pause On Silence */
+uint8_t host_cm_ram[0x20];          /* 0.3 F22 */
 uint8_t host_names_ram[32 * 16];
 uint8_t host_desc_ram[390];
 uint8_t host_mtcfg[0x20];
@@ -145,7 +146,7 @@ int main(int argc, char **argv) {
           && strcmp(menus[2].name, "Settings") == 0 && menus[2].fn == 0x36141u && menus[2].parent == &parent && nenum == 0);
     check("USB-Audio-Builder ist um_build", menus[0].fn == (uint32_t)(uintptr_t)um_build);
     { int envp; nmenu = 0; nenum = 0; env_build((void *)0x77, &envp);
-      check("045: envyu Settings: \"Color Mode\" (Normal/Red-Green/Blue-Yellow)", nenum == 2 && strcmp(enums[0].name, "Color Mode") == 0 && enums[0].parent == &envp && enums[0].max == 2
+      check("045: envyu Settings: \"Color Mode\" (Normal/Red-Green/Blue-Yellow)", nenum >= 2 &&   /* 10.12.: seit 055 auch \"Multi LFO\" */ strcmp(enums[0].name, "Color Mode") == 0 && enums[0].parent == &envp && enums[0].max == 2
             && strcmp(enums[0].tab[1], "Red-Green") == 0 && strcmp(enums[0].tab[2], "Blue-Yellow") == 0);
       check("12.11.: envyu Settings: \"Keep Selection\" Off/On", strcmp(enums[1].name, "Keep Selection") == 0 && enums[1].parent == &envp && enums[1].max == 1
             && strcmp(enums[1].tab[0], "Off") == 0 && strcmp(enums[1].tab[1], "On") == 0);
@@ -187,7 +188,7 @@ int main(int argc, char **argv) {
     { extern uint8_t host_cb_ram[0x10]; int32_t *cbm = (int32_t *)(void *)host_cb_ram;
       cbm[0] = 2; run_ms(4000); file_buf[file_len > 0 ? file_len : 0] = 0;
       check("color=2 in usbaudio.cfg", file_len > 0 && strstr(file_buf, "color=2\n") != 0);
-      check("Kopf + Zeilen passen in 256 Byte", file_len > 0 && file_len < 256);
+      check("Kopf + Zeilen passen in 320 Byte (Puffer seit 12.11.)", file_len > 0 && file_len < 320);
       boot(); sd_ready_at = 0; run_ms(1500);
       check("nach Neustart: Color Mode 2 gelesen", cbm[0] == 2 && cbm[1] == 2); }
     printf("== 3d) 045: Wait For Signal / Pause On Silence speichern und laden\n");
@@ -195,7 +196,7 @@ int main(int argc, char **argv) {
       check("Standard On", rs[0] == 1 && rs[1] == 1 && um_rec_wait() && um_rec_pause());
       rs[1] = 0; run_ms(4000); file_buf[file_len > 0 ? file_len : 0] = 0;
       check("rwait=1 rpause=0 in usbaudio.cfg", file_len > 0 && strstr(file_buf, "\nrwait=1\nrpause=0\n") != 0);
-      check("Kopf + Zeilen passen in 256 Byte (mit rwait/rpause)", file_len > 0 && file_len < 256);
+      check("Kopf + Zeilen passen in 320 Byte (Puffer seit 12.11.; 055 mit multilfo, schlimmster Fall 260)", file_len > 0 && file_len < 320);
       boot(); sd_ready_at = 0; run_ms(1500);
       check("nach Neustart: Pause Off gelesen, Wait On", rs[0] == 1 && rs[1] == 0 && um_rec_wait() == 1 && um_rec_pause() == 0);
       int w0x = writes; run_ms(3000); check("Lesen loest kein Schreiben aus", writes == w0x);
@@ -316,7 +317,7 @@ int main(int argc, char **argv) {
       check("Werte angewendet (100 % / 25 %)", sends[0] == 65536 && sends[1] == 16384);
       file_buf[file_len > 0 ? file_len : 0] = 0;
       check("gespeichert: indly=100, inrev=25, usb-Zeile intakt", file_len > 0 && strstr(file_buf, "indly=100\n") && strstr(file_buf, "inrev=25\n") && strstr(file_buf, "\nusb="));
-      check("Datei passt in den Puffer (< 256)", file_len > 0 && file_len < 256); }
+      check("Datei passt in den Puffer (< 320, seit 12.11.)", file_len > 0 && file_len < 320); }
     boot(); run_ms(3000);
     check("nach Neustart gelesen und angewendet", sends[0] == 65536 && sends[1] == 16384);
     { static const char T9[] = "usb=2\nindly=101\ninrev=100\n"; memcpy(file_buf, T9, sizeof T9 - 1); file_len = (int)sizeof T9 - 1; } boot(); run_ms(3000);

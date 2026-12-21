@@ -23,6 +23,8 @@
  * Mit -DHOST_TEST wird gegen Attrappen fuer einen PC-Testlauf uebersetzt.
  */
 #include <stdint.h>
+#include "ext_load.h"
+#include "envyu_ram.h"
 
 typedef struct pkt { uint16_t len, index; struct pkt *next; uint8_t buf[64]; } pkt_t;   /* Teensy usb_packet_t */
 
@@ -65,6 +67,8 @@ extern uint8_t host_up_ram[];
 #define F_OPENDIR         host_f_opendir
 #define F_CLOSEDIR        host_f_closedir
 #define F_READDIR         host_f_readdir
+#define F_MKDIR(p)        (0)
+#define F_LSEEK(f, o)     ((void)(f), (void)(o), 1)   /* 09.12.: ext-Lader hat eigene Tests (ext_load_test.c) */
 #define REBOOT(name)      host_reboot((void *)0, (name))
 extern uint32_t host_boot_obj[3];
 extern void host_fs_open(void *out, void *fs, const char *path, int mode, char buffered);
@@ -98,6 +102,8 @@ extern void host_digitalwrite(uint32_t pin, uint32_t val);
 #define F_OPENDIR         ((int (*)(void *, const char *))0x000107DDu)
 #define F_CLOSEDIR        ((int (*)(void *))0x00010891u)
 #define F_READDIR         ((int (*)(void *, void *))0x000108FDu)
+#define F_LSEEK           ((int (*)(void *, uint64_t))0x00010571u)   /* 052: FSIZE_t 64 Bit (Ofs in r2:r3), wie usbrec.c */
+#define F_MKDIR           ((int (*)(const char *))0x00010A79u)      /* 052: f_mkdir (Vault USB_Upload) */
 #define REBOOT(name)      (((void (*)(void *, const char *))0x000085D1u)((void *)0x1FFF449Cu, (name)))
 #define BOOT_OBJ          ((volatile uint32_t *)0x1FFF449Cu)   /* {vptr, fs*, pin (u8)} */
 #define FS_OPEN           ((void (*)(void *, void *, const char *, int, char))0x000077E1u)   /* (out{file*,ok}, fs, pfad, schreiben, gepuffert) */
@@ -108,6 +114,11 @@ extern void host_digitalwrite(uint32_t pin, uint32_t val);
 #define UP_BASE           0x1FFFB000u            /* SRAM_L, hinter dem FX-Zustand (bis 0x1FFFAF68) */
 #endif
 
+#if defined(HOST_TEST) && !defined(__arm__)
+#define ARM_ASM(x)  __asm__ volatile ("" ::: "memory")   /* 09.12.: Host (x86/arm64) – nur Speicherbarriere, sonst baute up_test auf dem Mac nicht */
+#else
+#define ARM_ASM(x)  __asm__ volatile (x ::: "memory")
+#endif
 #define EP_RX       2u
 #define EP_TX       3u
 #define FA_READ     0x01u
@@ -115,7 +126,9 @@ extern void host_digitalwrite(uint32_t pin, uint32_t val);
 #define FIL_SIZE    0x250u                       /* wie die Firmware (0x2E2C) */
 #define DIR_SIZE    0x50u                        /* wie die Firmware (0x2C10) */
 #define FNO_SIZE    0x120u                       /* FILINFO: fsize 8, fdate, ftime, fattrib +0xC, altname, fname +0x1A[256] */
-#define BUF_SIZE    4096u
+#define BUF_SIZE    2048u   /* 10.12.: war 4096. fx_t (Fixed + Granular-Seite, 4400 B) wird bei erster Benutzung aus dem
+                                  groessten freien Heap-Block geschnitten (7672 → ~3440 B) → MALLOC(4096) scheiterte = ERR OPEN.
+                                  2048 + FIL (592) passen danach noch. Nur die Konstante, Lader/up_t unveraendert. */
 #define TIMEOUT_MS  3000u
 #define FLASH_DELAY_MS 200u
 #define MAXLINE     160u
@@ -135,7 +148,7 @@ typedef struct {
     char     path[MAXPATH];
 } up_t;
 #define UP ((up_t *)UP_BASE)
-_Static_assert(sizeof(up_t) <= 0x400, "up_t ragt in die Namenspuffer (0x1FFFB400, Patch 017)");
+_Static_assert(sizeof(up_t) <= 0x1FFFB3F0u - 0x1FFFB000u, "up_t ragt in den Lader-Zustand (envyu_ram.h, 052) bzw. die Namenspuffer");
 
 static const char ORIGINAL[] = "/Firmware/PolyendPlay_v1.6.0.ppf";
 
@@ -250,51 +263,198 @@ static void copy_path(const char *p) { uint32_t i = 0; while (p[i] && i < MAXPAT
 
 
 /* ---------- Diagnose: Board_rebootToBootloader (0x85D0) Schritt fuer Schritt nachstellen ---------- */
-static void wait_tx(uint32_t ms) {                        /* bis die Antworten draussen sind (USB laeuft im Interrupt) */
+static __attribute__((unused)) void wait_tx(uint32_t ms) {                        /* bis die Antworten draussen sind (USB laeuft im Interrupt) */
     uint32_t t = MILLIS();
     while (USB_TXCOUNT(EP_TX) != 0u && MILLIS() - t < ms) { }
 }
-static void diag_say(const char *a, uint32_t v1, uint32_t v2) {
-    out_t o; o.n = 0; o_str(&o, "D "); o_str(&o, a); o_str(&o, " "); o_hex(&o, v1); o_str(&o, " "); o_hex(&o, v2);
-    send_line(&o); wait_tx(300);
+/* ---------- 051: Flash-Werkzeug ERASE / PROG (oberer Programm-Flash 0xC3000…0xFFFFF) ----------
+ * Zweck: Platzloesung ohne Bootloader. Die Firmware beschreibt den Bereich ueber der Bootloader-Grenze selbst.
+ * Befunde am Geraet (24.11.): Flash-Befehle im HSRUN-Modus → ACCERR; mit kinetis_hsrun_disable (0x121C4) /
+ * kinetis_hsrun_enable (0x121F0) wie Teensyduino-EEPROM geht ERASE (FSTAT 0x80).
+ * SICHERHEIT: nur 0xC3000 … 0xFFFFF. Vektoren (0x0) und Flash-Konfiguration (0x400–0x40F) sind unerreichbar.
+ * Ablauf: FCCOB-Register aus dem Flash heraus setzen (Controller ist dann frei), Starten + Warten im RAM (Stapel),
+ * weil der laufende Code im selben Flash-Block liegt. Interrupts waehrend des Befehls aus.
+ * RAM-Code (positionsunabhaengig, ohne Literale), Rueckgabe r0 = FSTAT, 0 = Zeitlimit (≈ 3 s, 052):
+ *   movs r1,#0x40 / lsls r1,#8 / adds r1,#2 / lsls r1,#16 / movs r2,#0x80 / strb r2,[r1] / movs r3,#1 / lsls r3,#26
+ *   1: ldrb r0,[r1] / lsls r2,r0,#24 / bmi 2f / subs r3,#1 / bne 1b / movs r0,#0 / 2: bx lr
+ * 052 (Hänger am Gerät 24.11.: Interrupts blieben aus, USB kam nie hoch): vorher warten, bis der Controller frei ist
+ * (CCIF, z. B. EEPROM-Vorgang der Firmware), mit Interrupts AN und Zeitlimit; die Warteschleife im RAM ist begrenzt. */
+static const uint16_t k_ftfe_go[] = { 0x2140, 0x0209, 0x3102, 0x0409, 0x2280, 0x700A, 0x2301, 0x069B, 0x7808, 0x0602, 0xD402,
+                                      0x3B01, 0xD1FA, 0x2000, 0x4770 };
+#define FTFE_B(off) (*(volatile uint8_t *)(0x40020000u + (off)))
+/* fccob[0..11] = FCCOB0…FCCOBB (Befehl, Adresse 23:16, 15:8, 7:0, Daten). Rückgabe FSTAT (0x80 = gut), 0x01 = Controller
+   blieb belegt, 0x00 = Zeitlimit während des Befehls. */
+static uint32_t ftfe_run(const uint8_t *fccob, uint32_t n) {
+#ifndef HOST_TEST
+    uint32_t ram[sizeof k_ftfe_go / 4u + 1u];
+    uint16_t *r = (uint16_t *)ram;
+    for (uint32_t i = 0; i < sizeof k_ftfe_go / 2u; i++) r[i] = k_ftfe_go[i];
+    { uint32_t t = MILLIS(); while (!(FTFE_B(0) & 0x80u)) { if (MILLIS() - t > 2000u) return 0x01u; } }   /* frei? (Interrupts an; 24.11.: 2 s) */
+    int hs = ((int (*)(void))0x000121C5u)();            /* HSRUN aus */
+    ARM_ASM("dsb\n isb\n cpsid i");
+    uint32_t st = 0x01u;
+    if (FTFE_B(0) & 0x80u) {                              /* noch frei (nichts dazwischengekommen) */
+        FTFE_B(0) = 0x70u;                                /* RDCOLERR/ACCERR/FPVIOL loeschen */
+        for (uint32_t i = 0; i < n; i++) FTFE_B((i & ~3u) + 7u - (i & 3u)) = fccob[i];
+        st = ((uint32_t (*)(void))((uintptr_t)ram | 1u))();
+        *(volatile uint32_t *)0x4001F004u |= 0x00F80000u; /* FMC: Cache und Puffer verwerfen */
+        *(volatile uint32_t *)0x4001F008u |= 0x00F80000u;
+    }
+    ARM_ASM("dsb\n isb\n cpsie i");
+    if (hs) ((int (*)(void))0x000121F1u)();               /* HSRUN wieder an */
+    return st;
+#else
+    (void)fccob; (void)n; return 0x80u;
+#endif
 }
-static void diag(const char *name, uint32_t level) {
-    volatile uint32_t *b = BOOT_OBJ;
-    diag_say("OBJ vptr/fs", b[0], b[1]);
-    diag_say("OBJ pin", b[2] & 0xFFu, b[2]);
-    if (level >= 1u) {
-        struct { void *file; uint8_t ok; uint8_t _r[3]; } h; h.file = 0; h.ok = 0;
-        diag_say("OPEN start", 0, 0);
-        FS_OPEN(&h, (void *)b[1], "/Firmware/_fwinfo", 1, 0);
-        diag_say("OPEN ok/file", h.ok, (uint32_t)(uintptr_t)h.file);
-        if (h.ok) {
-            int w = FS_WRITE((void *)b[1], name, slen(name), h.file);
-            diag_say("WRITE", (uint32_t)w, slen(name));
-            FS_CLOSE((void *)b[1], h.file);
-            diag_say("CLOSE", 0, 0);
-        }
-        /* zuruecklesen mit eigenen FatFs-Aufrufen */
-        if (open_file("/Firmware/_fwinfo", FA_READ) == 0) {
-            uint32_t br = 0;
-            F_READ(UP->fil, UP->buf, 63u, &br);
-            out_t o; o.n = 0; o_str(&o, "D FWINFO "); o_dec(&o, br); o_str(&o, " ");
-            for (uint32_t i = 0; i < br; i++) { char c = (char)UP->buf[i]; o.s[o.n] = 0; if (o.n < MAXLINE - 2u) o.s[o.n++] = (c >= 0x20 && c < 0x7F) ? c : '?'; }
-            release(); send_line(&o); wait_tx(300);
-        } else diag_say("FWINFO fehlt", 0, 0);
+static int hi_ok(uint32_t a, uint32_t align) { return !(a & (align - 1u)) && a >= 0xC3000u && a <= 0xFFFFFu - (align - 1u); }
+static void reply_hex2(const char *w, uint32_t a, uint32_t st) {
+    out_t o; o.n = 0; o_str(&o, "OK "); o_str(&o, w); o_str(&o, " "); o_hex(&o, a); o_str(&o, " "); o_hex(&o, st); send_line(&o);
+}
+static void erase_cmd(uint32_t a) {
+    if (!hi_ok(a, 0x1000u)) { reply("ERR", "RANGE"); return; }
+    uint8_t c[4] = { 0x09u, (uint8_t)(a >> 16), (uint8_t)(a >> 8), (uint8_t)a };   /* Erase Flash Sector */
+    reply_hex2("ERASE", a, ftfe_run(c, 4u));
+}
+/* Nie eine nicht geloeschte Phrase programmieren: am Geraet 24.11. → FSTAT 0x81 (MGSTAT0), danach haengte das Lesen
+   dieser Adresse (Busfehler). Deshalb vorher pruefen, dass die Phrase leer ist (Lesen einer LEEREN Phrase ist sicher). */
+static void prog_cmd(uint32_t a, uint32_t w0, uint32_t w1) {
+    if (!hi_ok(a, 8u)) { reply("ERR", "RANGE"); return; }
+#ifndef HOST_TEST
+    if (*(volatile uint32_t *)a != 0xFFFFFFFFu || *(volatile uint32_t *)(a + 4u) != 0xFFFFFFFFu) { reply("ERR", "NOTBLANK"); return; }
+#endif
+    uint8_t c[12] = { 0x07u, (uint8_t)(a >> 16), (uint8_t)(a >> 8), (uint8_t)a,        /* Program Phrase */
+                      /* Geraet 24.11.: FCCOB4…7 = Wort 0 hoechstes Byte zuerst (sonst liest man 44332211 als 11223344) */
+                      (uint8_t)(w0 >> 24), (uint8_t)(w0 >> 16), (uint8_t)(w0 >> 8), (uint8_t)w0,
+                      (uint8_t)(w1 >> 24), (uint8_t)(w1 >> 16), (uint8_t)(w1 >> 8), (uint8_t)w1 };
+    reply_hex2("PROG", a, ftfe_run(c, 12u));
+}
+
+
+/* ---------- 052: ext-Lader (siehe ext_load.h, guard.c) ----------
+ * Läuft nur im Original-Modus (Sicherheitsnetz: ext ungültig) bei gutem Hauptbild, aus loop_boot, 1,5 s nach dem Start.
+ * Sucht in /Firmware die .ppf mit passendem Anhang, schreibt den Flash ab 0xC3000 und startet die Play danach neu
+ * (dann prüft sn_guard erneut und alle Funktionen initialisieren normal). */
+extern const volatile ext_expect_t EXT_EXPECT;                    /* guard.c (Kopf) */
+int sn_mod_ok(void);                                              /* guard.c */
+typedef struct { void *dir, *fno, *fil; uint32_t open; char path[MAXPATH]; } ext_ctx_t;
+static int ends_ppf(const char *n) {
+    uint32_t l = slen(n);
+    if (l < 5u) return 0;
+    const char *e = n + l - 4u;
+    return e[0] == '.' && (e[1] | 32) == 'p' && (e[2] | 32) == 'p' && (e[3] | 32) == 'f';
+}
+static int x_open_next(void *c, uint32_t *size) {
+    ext_ctx_t *x = (ext_ctx_t *)c;
+    if (x->open) { F_CLOSE(x->fil); x->open = 0; }
+    for (;;) {
+        uint8_t *f = (uint8_t *)x->fno;
+        if (F_READDIR(x->dir, f) != 0 || f[0x1A] == 0) return 0;
+        if ((f[0x0C] & 0x10u) || !ends_ppf((const char *)(f + 0x1A))) continue;
+        const char *pre = "/Firmware/", *nm = (const char *)(f + 0x1A);
+        uint32_t i = 0; while (*pre && i < MAXPATH - 1u) x->path[i++] = *pre++;
+        while (*nm && i < MAXPATH - 1u) x->path[i++] = *nm++;
+        x->path[i] = 0;
+        for (uint32_t k = 0; k < FIL_SIZE; k++) ((uint8_t *)x->fil)[k] = 0;
+        if (F_OPEN(x->fil, x->path, FA_READ) != 0) continue;
+        x->open = 1;
+        *size = (uint32_t)f[0] | (uint32_t)f[1] << 8 | (uint32_t)f[2] << 16 | (uint32_t)f[3] << 24;
+        return 1;
     }
-    if (level >= 2u) {
-        uint32_t pin = b[2] & 0xFFu;
-        diag_say("PIN low", pin, 0);
-        PINMODE(pin, 1u); DIGITALWRITE(pin, 0u);
-        for (uint32_t k = 1; k <= 20u; k++) {               /* 10 s: reagiert der Bootloader-Chip? */
-            uint32_t t = MILLIS(); while (MILLIS() - t < 500u) { }
-            diag_say("WAIT", k, MILLIS());
-        }
-        DIGITALWRITE(pin, 1u); PINMODE(pin, 0u);
-        diag_say("PIN frei", pin, 0);
+}
+static int x_read_at(void *c, uint32_t off, uint8_t *b, uint32_t n) {
+    ext_ctx_t *x = (ext_ctx_t *)c; uint32_t br = 0;
+    if (F_LSEEK(x->fil, (uint64_t)off) != 0) return -1;
+    return (F_READ(x->fil, b, n, &br) != 0 || br != n) ? -1 : 0;
+}
+static void x_close(void *c) { ext_ctx_t *x = (ext_ctx_t *)c; if (x->open) { F_CLOSE(x->fil); x->open = 0; } }
+static uint32_t x_erase(void *c, uint32_t a) {
+    (void)c; if ((a & 0xFFFu) || a < 0xC3000u || a > 0xFF000u) return 0xA0u;
+    uint8_t f[4] = { 0x09u, (uint8_t)(a >> 16), (uint8_t)(a >> 8), (uint8_t)a }; return ftfe_run(f, 4u);
+}
+static uint32_t x_prog(void *c, uint32_t a, const uint8_t *b) {
+    (void)c; if ((a & 7u) || a < 0xC3000u || a > 0xFFFF8u) return 0xA0u;
+    uint8_t f[12] = { 0x07u, (uint8_t)(a >> 16), (uint8_t)(a >> 8), (uint8_t)a, b[3], b[2], b[1], b[0], b[7], b[6], b[5], b[4] };
+    return ftfe_run(f, 12u);                              /* FCCOB4…7 = höchstes Byte zuerst (Gerät 24.11.) */
+}
+static const volatile uint8_t *x_flash(void *c, uint32_t a) { (void)c; return (const volatile uint8_t *)(uintptr_t)a; }
+/* Fortschritt: USB (falls verbunden) + Protokoll auf der SD-Karte /envyu_ext.log (24.11.: Hänger nur im Automatik-Lauf,
+ * Ort unbekannt → nach Reset per USB lesen). Das Protokoll steht im Heap-Puffer und wird nach jedem Schritt neu geschrieben. */
+typedef struct { char *buf; uint32_t n, t0; } xlog_t;
+static void xlog_flush(xlog_t *L) {
+    if (!L->buf) return;
+    void *f = MALLOC(FIL_SIZE);
+    if (!f) return;
+    for (uint32_t k = 0; k < FIL_SIZE; k++) ((uint8_t *)f)[k] = 0;
+    if (F_OPEN(f, "/envyu_ext.log", FA_WRITE_NEW) == 0) { uint32_t bw = 0; F_WRITE(f, L->buf, L->n, &bw); F_CLOSE(f); }
+    FREE(f);
+}
+static void xlog(xlog_t *L, const char *a, uint32_t v) {
+    if (!L->buf) return;
+    out_t o; o.n = 0; o_dec(&o, MILLIS() - L->t0); o_str(&o, " "); o_str(&o, a); o_str(&o, " "); o_hex(&o, v);
+    if (L->n + o.n + 2u > 1900u) return;
+    for (uint32_t i = 0; i < o.n; i++) L->buf[L->n++] = o.s[i];
+    L->buf[L->n++] = '\n';
+    xlog_flush(L);
+    if (USB_CONFIGURED()) { out_t u; u.n = 0; o_str(&u, "EXTP "); o_str(&u, a); o_str(&u, " "); o_hex(&u, v); send_line(&u); }
+}
+typedef struct { ext_ctx_t c; xlog_t *L; } ext_ctx2_t;
+static void x_progress(void *c, uint32_t ph, uint32_t n) {
+    static const char *const k_ph[10] = { "?", "file", "checked", "erased", "programmed", "done", "sector", "prog", "read1", "prog1" };
+    xlog(((ext_ctx2_t *)c)->L, k_ph[ph < 10u ? ph : 0u], n);
+}
+/* EXT_AUTO 1: Lader läuft 1,5 s nach dem Start von selbst. 0 (Diagnose, 24.11.): nur auf USB-Befehl EXTLOAD. */
+#ifndef EXT_AUTO
+#define EXT_AUTO 1
+#endif
+void ext_poll(void) {
+    if (ENV->state >= 2u && ENV->state != 10u) return;          /* 10 = per USB angefordert */
+#if EXT_AUTO
+    if (ENV->state == 0u) { ENV->ms = MILLIS(); ENV->state = 1u; return; }
+    if (ENV->state == 1u && MILLIS() - ENV->ms < 20000u) return;  /* 24.11.: 8 s (bei 1,5 s Hänger); 14.12.: 20 s, fd8d2d48 hing 3× nach dem Löschen (Verdacht: Projektladen) */
+#else
+    if (ENV->state != 10u) return;
+#endif
+    ENV->state = 2u;
+    uint32_t t = MILLIS();
+    ext_ctx2_t *x2 = (ext_ctx2_t *)MALLOC(sizeof(ext_ctx2_t));
+    ext_ctx_t *x = x2 ? &x2->c : 0;
+    xlog_t L; L.buf = (char *)MALLOC(1904u); L.n = 0; L.t0 = t;
+    if (x2) x2->L = &L;
+    xlog(&L, "start", t);
+    void *dir = MALLOC(DIR_SIZE), *fno = MALLOC(FNO_SIZE), *fil = MALLOC(FIL_SIZE);
+    int r = EXT_ERR_NOFILE;
+    if (x && dir && fno && fil) {
+        x->dir = dir; x->fno = fno; x->fil = fil; x->open = 0;
+        for (uint32_t k = 0; k < DIR_SIZE; k++) ((uint8_t *)dir)[k] = 0;
+        const ext_io_t io = { x, x_open_next, x_read_at, x_close, x_erase, x_prog, x_flash, x_progress };
+        int od = F_OPENDIR(dir, "/Firmware");
+        xlog(&L, "opendir", (uint32_t)od);
+        if (od == 0) { r = ext_load(&io, (const ext_expect_t *)&EXT_EXPECT); x_close(x); F_CLOSEDIR(dir); }
     }
-    if (level == 1u) { F_UNLINK("/Firmware/_fwinfo"); diag_say("FWINFO geloescht", 0, 0); }
-    reply("OK", "DIAG");
+    xlog(&L, "result", (uint32_t)r);
+    if (fil) { FREE(fil); }
+    if (fno) { FREE(fno); }
+    if (dir) { FREE(dir); }
+    if (x2) { FREE(x2); }
+    if (L.buf) { FREE(L.buf); }
+    ENV->res = (uint32_t)r; ENV->ms = MILLIS() - t; ENV->state = 3u;
+#if EXT_AUTO
+    /* 24.11.: Automatiklauf scheiterte einmal mit Flash-Fehler (Controller beim Start belegt?), von Hand ging es sofort.
+       Bei Flash-Fehler nach 3 s erneut versuchen, höchstens 3 Läufe (jeder Lauf löscht zuerst → gefahrlos). */
+    if (r == EXT_ERR_FLASH && ENV->main_bad < 2u) { ENV->main_bad++; ENV->state = 1u; ENV->ms = MILLIS() - 5000u; }
+#endif
+    if (USB_CONFIGURED()) {
+        out_t o; o.n = 0; o_str(&o, "OK EXTLOAD ");
+        if (r < 0) { o_str(&o, "-"); o_dec(&o, (uint32_t)-r); } else o_dec(&o, (uint32_t)r);
+        o_str(&o, " "); o_dec(&o, ENV->ms); send_line(&o);
+    }
+    if (r == EXT_OK_WRITTEN) {                            /* Neustart: sn_guard prüft erneut, alles startet normal */
+        uint32_t w = MILLIS(); while (MILLIS() - w < 300u) { }   /* Antwort noch hinausgehen lassen */
+        ARM_ASM("dsb");
+        *(volatile uint32_t *)0xE000ED0Cu = 0x05FA0004u;  /* SCB AIRCR: SYSRESETREQ */
+        for (;;) { }
+    }
 }
 
 static void handle_line(char *l) {
@@ -316,7 +476,9 @@ static void handle_line(char *l) {
     if (na == 0) return;
     if (UP->state != S_IDLE) { reply("ERR", "BUSY"); return; }
 
-    if (seq(arg[0], "PING")) { reply("OK", "USBUP 1"); return; }
+    /* 052: Befehle, die Funktions-Code (ext) brauchen, im Original-Modus sperren */
+    if (!sn_mod_ok() && (seq(arg[0], "MT") || seq(arg[0], "MTROUTE") || seq(arg[0], "CFG") || seq(arg[0], "REC"))) { reply("ERR", "NOEXT"); return; }
+    if (seq(arg[0], "PING")) { reply("OK", "USBUP 3"); return; }   /* 052: 3 = mit ext-Lader und DS */
 
     if (seq(arg[0], "PUT") && na == 4) {
         uint32_t size, crc;
@@ -457,10 +619,34 @@ static void handle_line(char *l) {
         send_line(&o);
         return;
     }
-    if (seq(arg[0], "DIAG") && na == 3) {                /* DIAG <PolyendPlay….ppf> <0|1|2> */
-        uint32_t lv;
-        if (!starts(arg[1], "PolyendPlay") || !ends(arg[1], ".ppf") || !parse_u32(arg[2], 10u, &lv) || lv > 2u) { reply("ERR", "ARGS"); return; }
-        diag(arg[1], lv);
+    if (seq(arg[0], "MKDIR") && na == 2) {              /* 052: Ordner anlegen (z. B. /Sample Packs/envyu DS); vorhanden = ok */
+        if (!valid_path(arg[1])) { reply("ERR", "ARGS"); return; }
+        int r = F_MKDIR(arg[1]);
+        if (r == 0 || r == 8) reply("OK", "MKDIR"); else reply("ERR", "MKDIR");   /* 8 = FR_EXIST */
+        return;
+    }
+    if (seq(arg[0], "EXTLOAD")) {                        /* 052: Lader anstoßen (nur im Original-Modus, läuft aus der Schleife) */
+        if (sn_mod_ok()) { reply("ERR", "NORMAL"); return; }
+        ENV->state = 10u; reply("OK", "EXTLOAD STARTED"); return;
+    }
+    if (seq(arg[0], "EXT")) {                            /* 052: Zustand des ext-Laders: Zustand Ergebnis ms Länge CRC */
+        /* OK EXT <normal 1/Original 0> <Lader-Zustand> <Ergebnis> <ms> <Länge> <CRC Rest> */
+        out_t o; o.n = 0; o_str(&o, "OK EXT "); o_dec(&o, (uint32_t)sn_mod_ok()); o_str(&o, " "); o_dec(&o, ENV->state); o_str(&o, " ");
+        if ((int32_t)ENV->res < 0) { o_str(&o, "-"); o_dec(&o, (uint32_t)-(int32_t)ENV->res); } else o_dec(&o, ENV->res);
+        o_str(&o, " "); o_dec(&o, ENV->ms); o_str(&o, " "); o_hex(&o, EXT_EXPECT.len); o_str(&o, " "); o_hex(&o, EXT_EXPECT.crc_rest);
+        send_line(&o);
+        return;
+    }
+    if (seq(arg[0], "PROG") && na == 4) {               /* 051: PROG <hex Adresse, 8-ausgerichtet> <hex Wort0> <hex Wort1> */
+        uint32_t a, w0, w1;
+        if (!parse_u32(arg[1], 16u, &a) || !parse_u32(arg[2], 16u, &w0) || !parse_u32(arg[3], 16u, &w1)) { reply("ERR", "ARGS"); return; }
+        prog_cmd(a, w0, w1);
+        return;
+    }
+    if (seq(arg[0], "ERASE") && na == 2) {              /* 051: ERASE <hex Sektoradresse>, nur 0xC3000…0xFF000 */
+        uint32_t a;
+        if (!parse_u32(arg[1], 16u, &a)) { reply("ERR", "ARGS"); return; }
+        erase_cmd(a);
         return;
     }
     reply("ERR", "UNKNOWN");
@@ -607,7 +793,7 @@ static void work(void) {
     }
 }
 
-static void up_poll(void) {
+void up_poll(void) {   /* 052: aus loop_boot (guard.c) */
     if (UP->magic != MAGIC) {
         UP->state = S_IDLE; UP->linelen = 0; UP->overflow = 0;
         UP->fil = 0; UP->dir = 0; UP->fno = 0; UP->buf = 0;
@@ -629,19 +815,6 @@ static void up_poll(void) {
     work();
 }
 
-__attribute__((used, section(".text.entry_loop")))
-void loop_hook(void *hal) {
-    HAL_UPDATE(hal);
-    up_poll();
-#ifndef NO_UM
-    um_poll();                                                /* 017: Menue "USB Audio" anwenden, Datei lesen/schreiben */
-#ifndef NO_SL
-    sl_poll();                                                /* 021: Menue "Engines", Projekt-Engines (024) */
-#endif
-#endif
-    if (rec_poll) rec_poll();                                 /* 024: USB-Eingang → Samples/USB Rec */
-    if (pf_poll) pf_poll();                                   /* 045 (12.11.): Anschlag-Blinken in Perform (pf.c) */
-}
 
 #ifdef HOST_TEST
 int host_up_state(void) { return (int)UP->state; }

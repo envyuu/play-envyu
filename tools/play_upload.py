@@ -68,7 +68,7 @@ class Play:
             r = self.cmd("PING", 1.5)
         except TimeoutError:
             sys.exit("Keine Antwort. Laeuft auf dem Play eine Firmware mit Patch 010 (usbup)?")
-        if r != "OK USBUP 1":
+        if r not in ("OK USBUP 1", "OK USBUP 2", "OK USBUP 3"):   # 2 = 0.2 (ERASE/PROG), 3 = 0.3 (ext loader)
             sys.exit(f"Unerwartete Antwort: {r!r}")
         return r
 
@@ -123,8 +123,11 @@ class Play:
             out += self.read_exact(n, 10)
             print(f"\r  empfangen {len(out) / 1024:8.0f} KB ({len(out) / 1024 / max(0.001, time.time() - t0):6.0f} KB/s)", end="", flush=True)
         print()
-        r = self.line(5)
         want = f"OK {len(out)} {zlib.crc32(out) & 0xFFFFFFFF:08x}"
+        try:
+            r = self.line(5)
+        except TimeoutError:      # the Play drops this last line when its USB queue is still full → ask for the checksum
+            r = self.crc(remote)
         if r != want:
             sys.exit(f"Pruefsumme/Laenge falsch: Play {r!r}, empfangen {want!r}")
         return bytes(out)
@@ -146,6 +149,8 @@ def check_ppf(data, name):
         l = raw.strip()
         if not l:
             continue
+        if images >= 2 and l.startswith(b";"):
+            continue                                     # 0.3: envyu trailer behind the last image (the bootloader ignores it)
         if not l.startswith(b":"):
             sys.exit(f"Zeile {n}: kein Intel-HEX")
         b = bytes.fromhex(l[1:].decode())

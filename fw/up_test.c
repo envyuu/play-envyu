@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 typedef struct pkt { uint16_t len, index; struct pkt *next; uint8_t buf[64]; } pkt_t;
-void loop_hook(void *hal);
+void up_poll(void);
 int host_up_state(void);
 int host_up_busy_resources(void);
 
@@ -63,7 +63,8 @@ static void host_puts(const char *s) { host_write(s, strlen(s)); }
 
 /* ---- Heap ---- */
 static int allocs = 0;
-void *host_malloc(uint32_t n) { allocs++; return malloc(n); }
+static uint32_t heap_max = 0xFFFFFFFFu;   /* 09.12.: zerstueckelter Heap – groesster freier Block */
+void *host_malloc(uint32_t n) { if (n > heap_max) return 0; allocs++; return malloc(n); }
 void host_free(void *p) { if (p) allocs--; free(p); }
 void host_hal_update(void *h) { (void)h; }
 
@@ -125,7 +126,7 @@ static uint32_t crc32(const uint8_t *d, size_t n) {
     return ~c;
 }
 static void run(int loops) {
-    for (int i = 0; i < loops; i++) { usb_isr(4 + rand() % 12); loop_hook(0); host_millis += 1 + (uint32_t)(rand() % 4); }
+    for (int i = 0; i < loops; i++) { usb_isr(4 + rand() % 12); up_poll(); host_millis += 1 + (uint32_t)(rand() % 4); }
 }
 static void run_until_idle(int max) { for (int i = 0; i < max; i++) { run(1); if (host_up_state() == 0 && hsend_pos == hsend_len) break; } run(5); }
 static int fails = 0;
@@ -150,17 +151,23 @@ static void put(const char *path, const uint8_t *d, size_t n, uint32_t crc, size
     host_write(d, send_n);
 }
 
+#ifdef __APPLE__   /* 10.12.: macOS linkt unaufgeloeste weak-Symbole nicht → up_test baute in test_all still nicht */
+int rec_request(int on) { (void)on; return -1; }
+void rec_status(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d, int32_t *e) { *a = *b = *c = *d = 0; *e = 0; }
+void rec_poll(void) {}
+void pf_poll(void) {}
+#endif
 #ifndef SIM
 int main(void) {
     srand(1);
     system("rm -rf sd_test && mkdir -p sd_test/Firmware sd_test/Samples && echo original > sd_test/Firmware/PolyendPlay_v1.6.0.ppf");
 
     printf("== 1) PING, unbekannt, ueberlange Zeile\n");
-    host_puts("PING\r\n"); run(20); check("PING → OK USBUP 1", last_reply_is("OK USBUP 1"));
+    host_puts("PING\r\n"); run(20); check("PING → OK USBUP 3", last_reply_is("OK USBUP 3"));
     clear_tx(); host_puts("FOO bar\n"); run(20); check("unbekannter Befehl → ERR UNKNOWN", last_reply_is("ERR UNKNOWN"));
     clear_tx(); { char l[400]; memset(l, 'x', 399); l[399] = 0; host_puts(l); host_puts("\n"); } run(30);
     check("ueberlange Zeile → ERR LINE", last_reply_is("ERR LINE"));
-    clear_tx(); host_puts("PING\n"); run(20); check("danach wieder normal", last_reply_is("OK USBUP 1"));
+    clear_tx(); host_puts("PING\n"); run(20); check("danach wieder normal", last_reply_is("OK USBUP 3"));
 
     printf("== 2) PUT 4 MB (wie eine .ppf)\n");
     size_t N = 4172609; uint8_t *data = malloc(N); for (size_t i = 0; i < N; i++) data[i] = (uint8_t)rand();
@@ -185,6 +192,17 @@ int main(void) {
     check("Datei geloescht", !file_exists("/Firmware/PolyendPlay_half.ppf"));
     check("keine Ressourcen offen", host_up_busy_resources() == 0 && allocs == 0);
 
+    printf("== 4b) Heap wie am Geraet nach Fixed/Granular (groesster Block 3440 B, 10.12.)\n");
+    heap_max = 3440u;
+    clear_tx(); put("/Firmware/PolyendPlay_frag.ppf", data, N, c, N); run_until_idle(200000);
+    check("PUT 4 MB mit 3440-B-Heap → OK <crc>", last_reply_is(exp));
+    check("Datei identisch", file_equals("/Firmware/PolyendPlay_frag.ppf", data, N));
+    { char q[512]; mk(q, "/Firmware/PolyendPlay_frag.ppf"); unlink(q); }
+    { char q[512]; mk(q, "/Samples/frag.bin"); FILE *f = fopen(q, "wb"); fwrite(data, 1, 100000, f); fclose(f); }
+    clear_tx(); host_puts("GET /Samples/frag.bin\n"); run_until_idle(200000);
+    check("GET mit 3440-B-Heap → OK GET", txlen >= 7 && memcmp(txbuf, "OK GET\n", 7) == 0);
+    check("keine Ressourcen/Heap offen", host_up_busy_resources() == 0 && allocs == 0);
+    heap_max = 0xFFFFFFFFu;
     printf("== 5) Schutz und Pfadpruefung\n");
     clear_tx(); host_puts("PUT /Firmware/PolyendPlay_v1.6.0.ppf 5 00000000\n"); run(20); check("Original ueberschreiben → PROTECTED", last_reply_is("ERR PROTECTED"));
     clear_tx(); host_puts("DEL /Firmware/PolyendPlay_v1.6.0.ppf\n"); run(20); check("Original loeschen → PROTECTED", last_reply_is("ERR PROTECTED"));
@@ -215,7 +233,7 @@ int main(void) {
     clear_tx(); put("/Firmware/PolyendPlay_b.ppf", data, N, c, N); host_puts("PING\n"); run_until_idle(200000);
     txbuf[txlen] = 0;
     snprintf(exp, sizeof exp, "OK %08x", c);
-    check("Upload OK, PING waehrend Pruefung → ERR BUSY", strstr(txbuf, exp) && (strstr(txbuf, "ERR BUSY\n") || strstr(txbuf, "OK USBUP 1\n")));
+    check("Upload OK, PING waehrend Pruefung → ERR BUSY", strstr(txbuf, exp) && (strstr(txbuf, "ERR BUSY\n") || strstr(txbuf, "OK USBUP 3\n")));
 
     printf("== 8) Schreibfehler (Karte voll)\n");
     clear_tx(); fail_write_after = 3; put("/Firmware/PolyendPlay_full.ppf", data, 100000, crc32(data, 100000), 100000); run_until_idle(100000);
@@ -224,13 +242,13 @@ int main(void) {
     txbuf[txlen] = 0;
     check("ERR WRITE", strstr(txbuf, "ERR WRITE\n") != 0);
     check("Datei geloescht", !file_exists("/Firmware/PolyendPlay_full.ppf"));
-    clear_tx(); host_puts("\nPING\n"); run(30); check("danach wieder bereit", last_reply_is("OK USBUP 1"));
+    clear_tx(); host_puts("\nPING\n"); run(30); check("danach wieder bereit", last_reply_is("OK USBUP 3"));
 
     printf("== 9) Kabel ab waehrend Upload\n");
     clear_tx(); put("/Firmware/PolyendPlay_k.ppf", data, 200000, crc32(data, 200000), 100000); run(5);
     host_usb_configured = 0; run(5); hsend_pos = hsend_len; rxn = 0; memset(used, 0, sizeof used); pool_used = 0; host_usb_configured = 1;
     check("Datei geloescht, nichts offen", !file_exists("/Firmware/PolyendPlay_k.ppf") && host_up_busy_resources() == 0 && allocs == 0);
-    clear_tx(); host_puts("PING\n"); run(30); check("danach wieder bereit", last_reply_is("OK USBUP 1"));
+    clear_tx(); host_puts("PING\n"); run(30); check("danach wieder bereit", last_reply_is("OK USBUP 3"));
 
     printf("== 10) FLASH\n");
     clear_tx(); host_puts("FLASH ../x.ppf\n"); run(20); check("FLASH mit / → ERR NAME", last_reply_is("ERR NAME"));
@@ -241,13 +259,13 @@ int main(void) {
     run(150); check("Neustart mit reinem Dateinamen", strcmp(rebooted, "PolyendPlay_test.ppf") == 0);
     check("keine Ressourcen offen", host_up_busy_resources() == 0 && allocs == 0);
 
-    printf("== 10b) DIAG\n");
-    clear_tx(); host_puts("DIAG PolyendPlay_test.ppf 1\n"); run(20); txbuf[txlen] = 0;
-    check("DIAG 1: Objekt, Open, Write, FWINFO-Inhalt", strstr(txbuf, "D OBJ vptr/fs 0009af38 00001234") && strstr(txbuf, "D OPEN ok/file 00000001")
-          && strstr(txbuf, "D FWINFO 20 PolyendPlay_test.ppf") && last_reply_is("OK DIAG"));
-    check("DIAG 1: _fwinfo wieder geloescht, kein Pin", !file_exists("/Firmware/_fwinfo") && pin_low_count == 0 && allocs == 0);
-    clear_tx(); host_puts("DIAG Other.ppf 1\n"); run(20); check("DIAG falscher Name → ERR ARGS", last_reply_is("ERR ARGS"));
-    clear_tx(); host_puts("DIAG PolyendPlay_test.ppf 3\n"); run(20); check("DIAG Stufe 3 → ERR ARGS", last_reply_is("ERR ARGS"));
+    printf("== 10b) ERASE (051, ersetzt DIAG)\n");
+    clear_tx(); host_puts("ERASE C3000\n"); run(20); check("ERASE 0xC3000 erlaubt", last_reply_is("OK ERASE 000c3000 00000080"));
+    clear_tx(); host_puts("ERASE FF000\n"); run(20); check("ERASE 0xFF000 erlaubt (letzter Sektor)", last_reply_is("OK ERASE 000ff000 00000080"));
+    const char *bad[] = { "ERASE 0\n", "ERASE 400\n", "ERASE C2000\n", "ERASE C3001\n", "ERASE C3800\n", "ERASE 100000\n", "ERASE FFFFF000\n" };
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) { clear_tx(); host_puts(bad[i]); run(20); check("ERASE ausserhalb/schief → ERR RANGE", last_reply_is("ERR RANGE")); }
+    clear_tx(); host_puts("ERASE xyz\n"); run(20); check("ERASE ohne Zahl → ERR ARGS", last_reply_is("ERR ARGS"));
+    clear_tx(); host_puts("DIAG PolyendPlay_test.ppf 1\n"); run(20); check("DIAG gibt es nicht mehr", last_reply_is("ERR UNKNOWN"));
     printf("== 11) TX-Warteschlange voll (Host liest nicht)\n");
     txcount_fake = 6; clear_tx(); host_puts("PING\n"); run(20); check("Antwort verworfen statt Stau", txlen == 0 && pool_used == 0);
     txcount_fake = 0;
@@ -282,7 +300,7 @@ int main(void) {
         /* Host liest nicht ab: Warteschlange voll → nach Zeitlimit still abbrechen, danach wieder bedienbar */
         txcount_fake = 8; clear_tx(); host_puts("GET /Samples/g.bin\n"); run(3000);
         check("GET ohne Abnehmer: Zeitlimit, Ruhezustand", host_up_state() == 0 && host_up_busy_resources() == 0 && allocs == 0);
-        txcount_fake = 0; clear_tx(); host_puts("PING\n"); run(20); check("danach PING → OK", last_reply_is("OK USBUP 1"));
+        txcount_fake = 0; clear_tx(); host_puts("PING\n"); run(20); check("danach PING → OK", last_reply_is("OK USBUP 3"));
         /* Kabel waehrend GET ab */
         clear_tx(); host_puts("GET /Samples/g.bin\n"); run(3); host_usb_configured = 0; run(3); host_usb_configured = 1; run(5);
         check("GET + Kabel ab: aufgeraeumt", host_up_state() == 0 && host_up_busy_resources() == 0 && allocs == 0);
@@ -324,7 +342,7 @@ int main(void) {
     for (;;) {
         uint8_t b[4096]; ssize_t n = read(m, b, sizeof b);
         if (n > 0) host_write(b, (size_t)n);
-        usb_isr(16); loop_hook(0); host_millis += 1;
+        usb_isr(16); up_poll(); host_millis += 1;
         if (txlen) { ssize_t w = write(m, txbuf, txlen); (void)w; txlen = 0; }
         if (rebooted[0]) { printf("REBOOT %s\n", rebooted); fflush(stdout); rebooted[0] = 0; }
         if (n <= 0) usleep(200);
@@ -332,3 +350,11 @@ int main(void) {
 }
 #endif
 
+
+/* 09.12.: Kopf-Symbol aus guard.c (ext-Lader, hier nicht getestet → ext_load_test.c) */
+#include "ext_load.h"
+const volatile ext_expect_t EXT_EXPECT;
+#include "envyu_ram.h"
+env_t host_env;
+int ext_load(const ext_io_t *io, const ext_expect_t *e) { (void)io; (void)e; return 0; }
+int sn_mod_ok(void) { return 1; }

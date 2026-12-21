@@ -17,9 +17,13 @@ __pycache__/
 
 # Audio and local test data
 *.wav
+!docs/kit/**/*.wav
 
 # Local only
 .stfolder/
 *.dSYM/
 fw/screens/
 studio/
+
+# Release assets (uploaded to the GitHub release, not committed)
+dist/

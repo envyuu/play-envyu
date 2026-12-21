@@ -30,8 +30,15 @@ void cb_map(uint32_t mode, uint32_t *r, uint32_t *g, uint32_t *b) {
     else if (mode == 2u) { *g = (R + G) >> 1; }
 }
 
+#ifndef HOST_TEST
+int nm_pixel(void *obj, uint32_t i, uint32_t r, uint32_t g, uint32_t b) __attribute__((weak));   /* 053: Norns Mode (aus 048) */
+#else
+static int nm_pixel_stub(void *o, uint32_t i, uint32_t r, uint32_t g, uint32_t b) { (void)o; (void)i; (void)r; (void)g; (void)b; return 0; }
+#define nm_pixel nm_pixel_stub
+#endif
 __attribute__((used, section(".text.entry_cbpx")))
 void cb_pixel(void *obj, uint32_t i, uint32_t r, uint32_t g, uint32_t b) {
+    if (nm_pixel && nm_pixel(obj, i, r & 0xFFu, g & 0xFFu, b & 0xFFu)) return;   /* 053: im Norns Mode in den Schatten */
     int32_t m = CB->mode;                                  /* SRAM beim Kaltstart undefiniert: nur 1/2 wirken */
     if (m == 1 || m == 2) { r &= 0xFFu; g &= 0xFFu; b &= 0xFFu; cb_map((uint32_t)m, &r, &g, &b); }
     orig_pixel(obj, i, r, g, b);

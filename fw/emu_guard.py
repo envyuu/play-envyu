@@ -18,7 +18,7 @@ from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R3, UC_ARM_REG_PC, UC_AR
 from emu_nis import Emu, load_ppf, STOP  # noqa: E402
 import veneer as VN  # noqa: E402
 
-BASE, FLAG, BAD = 0xB069C, 0x1FFF9A38, 0xA5A5A5A5
+BASE, FLAG, BAD, GOOD = 0xB069C, 0x1FFF9A38, 0xA5A5A5A5, 0x5A5A5A5A
 fails = 0; checks = 0
 def check(c, m):
     global fails, checks
@@ -54,7 +54,34 @@ def main():
 
     print("2) Code intakt")
     e, c = run_guard(img)
-    check(e.r32(FLAG) != BAD and c == {"sl_init": 1, "orig": 0}, f"Merker {e.r32(FLAG):#x}, sl_init {c['sl_init']}×, Original-Init {c['orig']}×")
+    check(e.r32(FLAG) == GOOD and c == {"sl_init": 1, "orig": 0}, f"Merker {e.r32(FLAG):#x} (GOOD), sl_init {c['sl_init']}×, Original-Init {c['orig']}×")
+
+    print("2b) 052: ext-Bereich (ab 0xC3000) fehlt / beschaedigt / alter Stand → Original-Modus; loop_boot")
+    ENV = 0x1FFFB3F0
+    noext = load_ppf(sys.argv[1], ext=False)
+    e, c = run_guard(noext)
+    check(e.r32(FLAG) == BAD and c == {"sl_init": 0, "orig": 1} and e.r32(ENV) != 0x4D424144,
+          f"ext fehlt: Merker BAD, Original-Init, Hauptbild als gut markiert (sl_init {c['sl_init']}×)")
+    flip = bytearray(img); flip[0xC3000 + 5000] ^= 0x40
+    e, c = run_guard(flip)
+    check(e.r32(FLAG) == BAD and c["sl_init"] == 0, "ext ein Bit falsch: Original-Modus")
+    old = bytearray(img); old[0xC3000:0xC3010] = struct.pack("<IIII", 0x58564E45, 0x100, 0x12345678, 0xFFFFFFFF)
+    e, c = run_guard(old)
+    check(e.r32(FLAG) == BAD and c["sl_init"] == 0, "ext-Kopf eines anderen Stands: Original-Modus")
+    def run_loop(image, guard_ok):
+        e, _ = run_guard(image); calls = {k: 0 for k in ("hal", "up", "ext", "lx")}
+        for k, a in (("hal", 0x371C), ("up", nm["up_poll"] & ~1), ("ext", nm["ext_poll"] & ~1), ("lx", nm["loop_ext"] & ~1)):
+            e.stub(a, cb=lambda em, k=k: calls.__setitem__(k, calls[k] + 1))
+        e.call(nm["loop_boot"] | 1, limit=1_000_000)
+        return calls
+    check(run_loop(img, True) == {"hal": 1, "up": 1, "ext": 0, "lx": 1}, "loop_boot normal: Original, USB-Werkzeug, Funktionen")
+    check(run_loop(noext, False) == {"hal": 1, "up": 1, "ext": 1, "lx": 0}, "loop_boot ohne ext: Original, USB-Werkzeug, Lader")
+    badmain = bytearray(img)
+    for a in range(BASE + ln - 64, BASE + ln): badmain[a] = 0xFF
+    check(run_loop(badmain, False) == {"hal": 1, "up": 0, "ext": 0, "lx": 0}, "loop_boot Hauptbild beschaedigt: nur Original")
+    h1, h2 = struct.unpack_from("<HH", img, 0xBD70); d = VN.dec_bl(h1, h2)
+    check(d is not None and 0xBD70 + 4 + d[1] == nm["loop_boot"] & ~1 and nm["loop_boot"] < nm["__head_end"],
+          "Patchstelle 0xBD70 (Hauptschleife) → loop_boot direkt, loop_boot im Kopfblock")
 
     print("3) Ende beschaedigt (Schreibabbruch)")
     bad = bytearray(img)
@@ -87,8 +114,8 @@ def main():
         if w not in seen:
             v = struct.unpack_from("<I", img, w)[0]
             if v & 1 and BASE <= v < 0x100000: sites.append(("p", w, v & ~1)); seen.add(w)
-    ven = nm["SN_VENEERS"]; vend = ven + 52 * 24; hend = nm["__head_end"]
-    direct = [hex(s) for k, s, t in sites if not (ven <= t < vend) and s != 0xAE80C]
+    ven = nm["SN_VENEERS"]; vend = ven + 64 * 24; hend = nm["__head_end"]
+    direct = [hex(s) for k, s, t in sites if not (ven <= t < vend) and s not in (0xAE80C, 0xBD70, 0x13810)]   # 052: Hauptschleife → loop_boot direkt; 054: usb_init → usbinit_boot direkt (Kopf, prüft selbst)
     cover = set()
     for k, s_, t in sites: cover |= set(range(s_, s_ + 4))
     rest = []
@@ -116,19 +143,22 @@ def main():
         return stop[0] if stop else None
     bad_n = 0; stub_n = 0
     for k, s, v in sites:
-        if s == 0xAE80C: continue
+        if s in (0xAE80C, 0xBD70, 0x13810): continue   # 054: usbinit_boot prüft selbst (emu_coldusb)
         if k == "b":
             od = VN.dec_bl(*struct.unpack_from("<HH", fw, s))
             orig = s + 4 + od[1] if od else None
         else: orig = struct.unpack_from("<I", fw, s)[0] & ~1
-        real = follow(v, 0)
+        real = follow(v, GOOD)
         fb = follow(v, BAD)
+        for rnd in (0, 0x12345678, 0xFFFFFFFF):              # 052: vor sn_guard (beliebiger RAM) → Original
+            fr = follow(v, rnd)
+            if fr != fb: bad_n += 1; print("    ", hex(s), f"Merker {rnd:#x} →", hex(fr or 0), "statt Original", hex(fb or 0))
         if orig is None:                                         # Stub: fuehrt Original-Befehle aus, kehrt nach s+4 zurueck
             stub_n += 1
             if fb not in (STOP, ) and fb is not None and not (ven <= fb < vend): bad_n += 1; print("    Stub", hex(s), hex(fb or 0))
         elif fb != orig: bad_n += 1; print("    ", hex(s), "BAD →", hex(fb or 0), "erwartet", hex(orig))
         if real is None or real < vend or real >= 0x100000: bad_n += 1; print("    ", hex(s), "normal →", hex(real or 0))
-    check(bad_n == 0, f"Merker normal → unser Code, BAD → Original-Ziel ({len(sites) - 1} Stellen, davon {stub_n} Befehls-Stubs)")
+    check(bad_n == 0, f"Merker GOOD → unser Code; BAD und beliebiger RAM (vor sn_guard) → Original-Ziel ({len(sites) - 2} Stellen, davon {stub_n} Befehls-Stubs)")
 
     print("5) Stubs fuehren die ersetzten Original-Befehle aus (Beispiel 0x12BAC: r5 = BDT, r6 = r3 >> 2)")
     st = [v for k, s, v in sites if s == 0x12BAC][0]
@@ -143,6 +173,9 @@ def main():
     e.uc.mem_write(FLAG, struct.pack("<I", BAD))
     r = e.call(nm["sn_gen"] | 1, 1, 2, 3, 77)
     check(r == 77, f"BAD: Wert unveraendert ({r})")
+    e.uc.mem_write(FLAG, struct.pack("<I", 0x12345678))
+    r = e.call(nm["sn_gen"] | 1, 1, 2, 3, 78)
+    check(r == 78, f"beliebiger RAM (vor sn_guard): Wert unveraendert ({r})")
     check(struct.unpack_from("<I", img, nm["NIS_LIST"] + 4 * 0 + 0)[0] != 0 and struct.unpack_from("<I", img, struct.unpack_from("<I", img, nm["NIS_LIST"] + 100 * 4 + 12)[0])[0] == nm["NIS_VT"] if "NIS_VT" in nm else True,
           "Listen zeigen auf Generatoren im Kopf")
 

@@ -43,6 +43,8 @@ class Flow:
         for name, a in (("chg", 0x3B088), ("vorl", 0x2D0D8), ("len", 0x2073C), ("pm", 0x208C0), ("ref", 0x2141C), ("master", 0x20AC0), ("tempo", 0x210E8), ("rnd", 0x1F180), ("touch", 0x2A74C), ("lim", 0x20B34), ("swing", 0x20F54)):
             self.cnt[name] = 0
             e.stub(a, cb=(lambda n: (lambda _: self.cnt.__setitem__(n, self.cnt[n] + 1)))(name))
+        for mp in ("mp_view", "mp_knob", "mp_touch", "mp_active", "mp_step"):   # 10.12.: neue Hauptseite aus, hier zaehlt die Slicer-Logik (Seite: emu_mainpage)
+            if mp in nm: e.stub(nm[mp] & ~1, ret=0)
         e.call(0x22035)                                     # KnobActions_init (echt)
         e.w32(0x1FFF6994, ED); e.w32(ED, 0xA5A54); e.w32(ED + 4, 0x20024C00); e.w32(ED + 8, 0x1FFF450C)
         self.view(True)
@@ -84,6 +86,9 @@ class Flow:
             e.call(self.nm["wv_poll"] | 1)
             if e.r32(WV + 0x0C) == 0: break
         self.d.pump()
+        for _ in range(4):                                 # 15.12.: zurueckgestelltes Neuzeichnen (wave.c redraw_me) = naechste Hauptschleife
+            if e.r32(WV + 0x88 + 60) == 0: break
+            e.call(self.nm["wv_poll"] | 1); self.d.pump()
         return self.d.eve.frames[-1]
     # ---- Zustand
     def r16(self, a): return struct.unpack("<h", self.e.uc.mem_read(a, 2))[0]
@@ -101,13 +106,16 @@ class Flow:
 
 def orange(fr, y0, y1, x0, x1):
     p = fr[y0:y1, x0:x1]
-    return int(((p[:, :, 0] == 0xFF) & (p[:, :, 1] == 0x55) & (p[:, :, 2] == 0x40)).sum())
+    return int(((p[:, :, 0] == 0xE0) & (p[:, :, 1] == 0x00) & (p[:, :, 2] == 0x0C)).sum())   # 11.12.: Akzent reines Rot 0xE0000C
+def _stroke(fr, x0): return int((fr[30:82, x0:x0 + 4].min(axis=2) > 200).sum())
 def expect_box(fr, where):
-    """Fokus: 'L' = oberer Parameter (ueber der Waveform), 'R' = unterer (darunter), None = kein Kasten"""
-    o = orange(fr, 25, 63, 0, 320); u = orange(fr, 186, 210, 0, 320)
-    if where == "L": return o > 100 and u == 0 and orange(fr, 25, 63, 200, 320) == 0
-    if where == "R": return u > 100 and o == 0 and orange(fr, 186, 210, 200, 320) == 0
-    return o == 0 and u == 0
+    """13.12.: Slicer-Seite in View im Paar-Stil – Fokus = weisser Strich links am Block: 'L' = oberer Parameter (Block links),
+    'R' = unterer (Block rechts), None = keiner. Frueher roter Kasten ueber/unter der Waveform."""
+    l = _stroke(fr, 3); r = _stroke(fr, 163)
+    if where == "L": return l > 100 and r == 0
+    if where == "R": return r > 100 and l == 0
+    return l == 0 and r == 0
+WMID = 106 + 60                                              # 13.12.: Waveform 1:1 ab y 106 (pairpage FS_Y), Mittellinie
 def hl_x(k, n=16): return (k * 0x7FFF // n) * 304 // 0x7FFF
 
 def main():
@@ -119,7 +127,7 @@ def main():
         f.pad(k); fr = f.tick()
         check(f.t1() == f"Slice {k+1}/16", f"Pad {k}: Text {f.t1()}")
         check(abs(f.hl0() - hl_x(k)) <= 1, f"Pad {k}: Markierung x={f.hl0()} erwartet {hl_x(k)}")
-        px = fr[100, 8 + hl_x(k) + 3]
+        px = fr[WMID, 8 + hl_x(k) + 3]
         check(int(px[0]) >= 0x30, f"Pad {k}: Slice im Bild hell hinterlegt ({px})")
 
     print("B) GEMELDETER BUG: Step beruehren, loslassen, dann Pads → Anzeige muss weiter folgen")
@@ -238,9 +246,10 @@ def main():
     r60 = struct.unpack("<f", e.uc.mem_read(d.rig.stream + 0x3C, 4))[0]
     check(abs(r72 / r60 - 2.0) < 0.01, f"Pad spielt die Note der Vorlage ({r60} / {r72})")
     # Huellkurve
-    def envp(fr):
-        p = fr[66:182, 8:312]; return int(((p[:, :, 0] == 0x9A) & (p[:, :, 1] == 0x9A) & (p[:, :, 2] == 0x9A)).sum())
-    d.rig.write_step({9: 7, 10: 0, 13: 0, 14: 0}); fr = f.tick(); check(envp(fr) == 0, "Attack/Decay 0: keine Huellkurve")
+    d.rig.write_step({9: 7, 10: 0, 13: 0, 14: 0}); fr0 = f.tick()
+    def envp(fr):                                             # 13.12.: Huelle = Abweichung gegen das Bild ohne Huelle im Waveform-Feld
+        return int((np.abs(fr[106:226, 8:312].astype(int) - fr0[106:226, 8:312].astype(int)).max(axis=2) > 30).sum())
+    check(envp(fr0) == 0, "Attack/Decay 0: keine Huellkurve")
     d.rig.write_step({9: 7, 10: 0, 13: 3000, 14: 4000}); fr = f.tick(); e1 = envp(fr)
     check(e1 > 40, f"Huellkurve am gewaehlten Slice sichtbar (13.11.: Trapez-Umriss, {e1} Pixel)")
     save_png(fr, os.path.join(SCREENS, "13_huellkurve.png"))
@@ -249,7 +258,7 @@ def main():
     d.rig.write_step({9: 7, 10: 0, 13: 8000, 14: 0}); fr2 = f.tick(); check(not np.array_equal(fr, fr2), "Attack geaendert: Bild ohne Step-Beruehrung neu")
     d.rig.write_step({9: 7, 10: 0, 13: 0, 14: 0}); f.tick()
     def lines(fr):
-        row = fr[66].astype(int); return [x for x in range(8, 312) if row[x][2] - row[x][0] >= 0x18 and row[x][2] >= 0x28]   # 13.11.: feine Linien (geglaettet) am Blauanteil
+        row = fr[109].astype(int); return [x for x in range(12, 312) if 0x20 <= row[x][0] < 0x40 and abs(row[x][0] - row[x][2]) < 8]   # 14.12. B3: Slice-Grenzen durchgehend 0x262626 (oben keine Waveform)
     f.pad(0); fr = f.tick(); l0 = lines(fr)
     check(len(l0) >= 13, f"Rasterlinien sichtbar ({len(l0)})")
     f.alt(1)
@@ -293,7 +302,7 @@ def main():
     print(f"   Slices je Sensitivity: {nc}")
     fr = f.tick(); save_png(fr, os.path.join(SCREENS, "14_sensitivity.png"))
     f.alt(0); f.knob(10, -1); f.knob(10, -1); f.knob(10, -1); f.knob(10, -1); fr = f.tick()
-    box = fr[66:182, 8:312]; check(int(((box[:, :, 0] == 0xFF) & (box[:, :, 1] == 0x55)).sum(axis=1).max()) > 250, "Schwelle als Linie im Bild")
+    box = fr[66:182, 8:312]; check(int(((box[:, :, 0] == 0xE0) & (box[:, :, 1] == 0x00)).sum(axis=1).max()) > 250, "Schwelle als Linie im Bild")
     save_png(fr, os.path.join(SCREENS, "15_sensitivity_schwelle.png"))
     for _ in range(4): f.knob(10, 1)
     f.tick()
@@ -341,7 +350,7 @@ def main():
     f.wait(1600); f.tick(); check(not f.won(), "Master: bleibt stehen (kein Zeitablauf)")
     f.knob(11, 1); f.tick(); check(f.won(), "Master: anderer Knob -> Slicer-Seite")
 
-    print("F) Ausserhalb von View: Waveform-Step-Ansicht wie gehabt, mit Fokus")
+    print("F) Ausserhalb von View: Slicer-Step im neuen Stil (volle Breite), mit Fokus")
     f.view(False); f.tick()
     check(not f.won() or f.wview() != 1, "View aus: Slicer-Seite weg")
     # Bulk = Firmware, ausserhalb von View ohne Eingriff
@@ -355,14 +364,13 @@ def main():
         if e.r32(WV + 0x0C) == 0: break
     f.d.pump(); fr = f.d.eve.frames[-1]
     check(f.won() and f.wview() == VIEW, f"Step-Ansicht an (view={f.wview():#x})")
-    check(expect_box(fr, "L"), "Fokus Sample Start: Kasten oben")
+    # 12.12.: Slicer-Step im neuen Stil (pairpage fs_draw): Fokus = weisser Strich links am gewaehlten Block, kein roter Kasten mehr
+    stroke = lambda fr_, x0: int((fr_[30:82, x0:x0 + 4].min(axis=2) > 200).sum())
+    check(stroke(fr, 3) > 100 and stroke(fr, 163) == 0 and orange(fr, 0, 240, 0, 320) == 0, f"Fokus Sample Start: Strich am oberen Wert ({stroke(fr, 3)}/{stroke(fr, 163)} px)")
     save_png(fr, os.path.join(SCREENS, "09_step_fokus_start.png"))
-    # Kasten deckt die ganze Schrift, schwarze Schrift im Kasten sichtbar
-    col = fr[:, 14:100]; ys = [y for y in range(25, 64) if ((col[y, :, 0] == 0xFF) & (col[y, :, 1] == 0x55)).any()]
-    check(len(ys) >= 20, f"Kasten so hoch wie die Schrift ({len(ys)} Zeilen)")
-    check(int((fr[40:62, 14:100].sum(axis=2) < 30).sum()) > 50, "schwarze Schrift im Kasten sichtbar")
+    check(int((fr[48:82, 14:156].min(axis=2) > 200).sum()) > 80, "Wert des gewaehlten Parameters weiss und gross")
     f.alt(1); f._show(10, 11, 3 << 6, 0x4000); f.d.pump(); fr = f.d.eve.frames[-1]
-    check(expect_box(fr, "R"), "Fokus Sample End: Kasten unten")
+    check(stroke(fr, 163) > 100 and stroke(fr, 3) == 0, f"Fokus Gate: Strich am unteren Wert ({stroke(fr, 3)}/{stroke(fr, 163)} px)")
     f.alt(0)
     print("G) Wechsel nach View mit offener Step-Ansicht: Slicer-Seite uebernimmt")
     f.view(True); f.pad(4); f.tick()
@@ -541,12 +549,12 @@ def main():
     v0_ = rd10(); e.call(nm["sv_chg_hook"] | 1, ED, 10, 64); v1_ = rd10()
     from PIL import Image as _I
     def brx(fr):                                              # erste Spalte des hellen (gespielten) Bereichs in Zeile 100
-        r = fr[100, :, :3].astype(int); import numpy as _np; return int(_np.argmax((r[:, 0] == 28) & (r[:, 1] == 28) & (r[:, 2] == 28)))
+        r = fr[WMID, :, :3].astype(int); import numpy as _np; return int(_np.argmax(r.min(axis=1) > 200))   # 13.12.: gespielter Teil weiss
     for _ in range(31): e.call(nm["sv_chg_hook"] | 1, ED, 10, (-64) & 0xFFFFFFFF)
-    fa = f.tick(); _I.fromarray(fa).save(os.path.join(SCREENS, "06d_view_fine_a.png"))
+    fa = f.tick(); _I.fromarray(fa).save(os.path.join(SCREENS, "06d_view_fine_a.png")); ba = struct.unpack("<H", e.uc.mem_read(WV + 0x64, 2))[0]
     for _ in range(20): e.call(nm["sv_chg_hook"] | 1, ED, 10, 64)
-    fb = f.tick(); _I.fromarray(fb).save(os.path.join(SCREENS, "06d_view_fine_b.png"))
-    check(brx(fb) > brx(fa), f"17.11.: View + Step gehalten: heller Bereich beginnt mit Feinversatz spaeter ({brx(fa)} → {brx(fb)} px)")
+    fb = f.tick(); _I.fromarray(fb).save(os.path.join(SCREENS, "06d_view_fine_b.png")); bb = struct.unpack("<H", e.uc.mem_read(WV + 0x64, 2))[0]
+    check(bb > ba, f"17.11.: View + Step gehalten: gespielter Bereich beginnt mit Feinversatz spaeter (br0 {ba} → {bb} px; 13.12.: Zustand statt Pixel – hier ohne Sample-Bild)")
     for _ in range(20): e.call(nm["sv_chg_hook"] | 1, ED, 10, (-64) & 0xFFFFFFFF)
     for _ in range(31): e.call(nm["sv_chg_hook"] | 1, ED, 10, 64)
     v0_ = rd10(); dl["d"].clear(); e.call(nm["sv_chg_hook"] | 1, ED, 10, 64); v1_ = rd10()
@@ -667,9 +675,9 @@ def main():
     print("Q) 045: VIEW unten: gruen eingerastet, grau als Hinweis")
     f.view(True); fr = f.tick(); fr = f.tick()
     save_png(fr, os.path.join(SCREENS, "16_view_latched.png"))
-    row = fr[186:212, 8:312].astype(int)
+    row = fr[84:106, 8:312].astype(int)                       # 13.12.: VIEW steht in der Infozeile ueber der Waveform
     grn = (row[:, :, 0] < 60) & (row[:, :, 1] > 170) & (row[:, :, 2] > 70) & (row[:, :, 2] < 140)
-    check(int(grn.sum()) > 30, f"gruenes VIEW in der unteren Zeile ({int(grn.sum())} px)")
+    check(int(grn.sum()) > 30, f"gruenes VIEW in der Infozeile ({int(grn.sum())} px)")
     print("S) 17.11.: Spur ohne festes Sample (nach dem Start): Pad und abgespielter Step nehmen dasselbe Sample")
     e.uc.mem_write(SV + 0x34 + 2 * T, struct.pack("<h", 0))              # sample[T] = 0: nichts festgelegt
     f.d.rig.write_step({9: 7, 10: 3 * 64 + 32})                         # gesetzter Step der Spur mit Sample 7

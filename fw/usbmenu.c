@@ -25,6 +25,7 @@
 #define UM_DESC_ST_LEN  248u
 #define DESC_COMB_LEN   365u
 #include "cb.h"
+#include "cpu.h"                                 /* 0.3 F22: Einstellung „CPU Meter“ */
 
 extern const uint8_t ua_cfg_desc[];           /* usbaudio.c, 390 Byte (Stereo + Multi, 049) */
 void mt_set_split(uint32_t split);           /* multitrack.c (049) */
@@ -93,14 +94,16 @@ _Static_assert(0x1FFFD300u + sizeof(um_t) <= 0x1FFFD400u, "um_t vor mt_t");
 /* 045 (11.11.): Aufnahme-Einstellungen "Wait For Signal" / "Pause On Silence" (um_t ist voll) – SRAM_L 0x1FFF9A40 */
 typedef struct {
     uint32_t magic;            /* 00 */
-    int32_t  v[3];             /* 04 0 = Wait For Signal, 1 = Pause On Silence, 2 = Keep Selection (12.11.) (0 Off / 1 On) */
-    int8_t   saved[3];         /* 10 (12.11.: Bytes, damit 3 Werte in 0x20 passen) */
-    int8_t   seen[3];          /* 13 */
+    int32_t  v[4];             /* 04 0 = Wait For Signal, 1 = Pause On Silence, 2 = Keep Selection (12.11.) (0 Off / 1 On),
+                                  3 = Multi LFO (055: 0 Per Track, 1 Page LFO, 2 First Track, 3…10 = LFO 1…8) */
+    int8_t   saved[4];         /* 14 (12.11.: Bytes, damit die Werte in 0x20 passen) */
+    int8_t   seen[4];          /* 18 */
 } rs_t;
 _Static_assert(sizeof(rs_t) <= 0x20, "rs_t 0x1FFF9A40..0x1FFF9A5F");
 #define RS_MAGIC 0x52534554u
-#define RS_N 3u
-static const char *const RSKEY[RS_N] = { "rwait", "rpause", "keepsel" };
+#define RS_N 4u
+static const char *const RSKEY[RS_N] = { "rwait", "rpause", "keepsel", "multilfo" };
+static const int8_t RSMAX[RS_N] = { 1, 1, 1, 11 }, RSDEF[RS_N] = { 1, 1, 1, 0 };   /* 055: Multi LFO Standard Per Track */
 
 typedef struct { uint32_t store[2]; uint32_t manager; uint32_t invoker; } stdfn_t;   /* std::function (libstdc++) */
 
@@ -223,8 +226,9 @@ void um_early_init(void) {
     for (uint32_t i = 0; i < sizeof u->list; i++) u->list[i] = FLASH_LIST[i];   /* Eintrag 1 = {0x0200, 0, 0x1FFFD4A0, 390} */
     set_names(1);                         /* vor dem ersten Bildaufbau; arp_init laeuft spaeter (init_array) */
     CBS->mode = 0; CBS->saved = 0; CBS->seen = 0;      /* 045 */
-    for (uint32_t q = 0; q < RS_N; q++) { RS->v[q] = 1; RS->saved[q] = 1; RS->seen[q] = 1; }   /* 045: Standard On */
+    for (uint32_t q = 0; q < RS_N; q++) { RS->v[q] = RSDEF[q]; RS->saved[q] = RSDEF[q]; RS->seen[q] = RSDEF[q]; }   /* 045: Standard On (055: Multi LFO 0) */
     RS->magic = RS_MAGIC;
+    CM->on = 1; CM->saved = 1; CM->seen = 1; CM->a_sum = 0; CM->a_cnt = 0; CM->t_win = 0; CM->disp = 0; CM->magic = CM_MAGIC;   /* 0.3 F22: Standard On */
     u->t_load = LOAD_FIRST_MS;
     u->magic = UM_MAGIC;
 }
@@ -318,21 +322,34 @@ static const char AB_PAGE[] = "About";
 /* 046 (14.11.): Seite "envyu Settings" – Color Mode, Keep Selection, About. "Engines" steht seit 17.11. im Hauptmenue (Nutzer, wie 048).
  * Die Firmware-Schrift hat kein ū, daher "envyu". */
 static const char ENV_PAGE[] = "envyu Settings";
+static const char *const N_MLFO[12] = { "Per Track", "Page LFO", "First Track", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "LFO 5", "LFO 6", "LFO 7", "LFO 8", "Last LFO" };   /* 055; 16.12.: Last LFO hinten (gespeicherte Werte bleiben) */
 void sl_menu_add(void *parent) __attribute__((weak));   /* Patch 021 (slicer.c): Seite "Engines" */
+void nm_menu_add(void *parent) __attribute__((weak));   /* 053: Seite "Norns Mode" (nm.c) */
+int sn_mod_ok(void);
 void env_build(void *menu, void *parent) {
     (void)menu;
     add_enum(parent, "Color Mode", &CBS->mode, 2u, N_COLOR);              /* 045 */
     if (RS->magic == RS_MAGIC) add_enum(parent, "Keep Selection", &RS->v[2], 1u, N_ONOFF);   /* 12.11.: Spurauswahl beim Wechsel Perform ↔ Pattern */
+    if (RS->magic == RS_MAGIC) add_enum(parent, "Multi LFO", &RS->v[3], 11u, N_MLFO);       /* 055: Shift + Drehen mit mehreren Spuren */
+    if (CM->magic == CM_MAGIC) add_enum(parent, "CPU Meter", &CM->on, 1u, N_ONOFF);         /* 0.3 F22 */
+#ifndef HOST_TEST
+    if (nm_menu_add && sn_mod_ok()) nm_menu_add(parent);                 /* 0.3 F10: Norns Mode im Reiter envyu (vorher Wurzel) */
+#endif
     void *it = HEAP_ALLOC(0x5Cu);
     if (it) MENU_ADD(it, parent, AB_PAGE, FNADDR(ab_build), 0u);          /* 046: Version / Build / Basis */
 }
 
 /* ersetzt bei 0x33676 den Aufruf MenuItem_ctor(item, parent, "Settings", builder, 0): zuerst "USB Audio" einfuegen */
+int sn_mod_ok(void);                                         /* guard.c: ext gueltig */
 __attribute__((used, section(".text.entry_menu")))
 void *um_menu_hook(void *item, void *parent, const char *name, uint32_t fn, uint32_t adj) {
+#ifndef HOST_TEST
+    if (UM->magic == UM_MAGIC && sn_mod_ok()) return MENU_ADD(item, parent, name, fn, adj);   /* 0.3 F10: mit ext sind Engines/USB/envyu Reiter (mtab.c) */
+#endif
     if (UM->magic == UM_MAGIC) {
 #ifndef HOST_TEST
         if (sl_menu_add) sl_menu_add(parent);                            /* 17.11.: "Engines" im Hauptmenue (Nutzer, wie 048) */
+        if (nm_menu_add) nm_menu_add(parent);                            /* 053: Seite "Norns Mode" (nm.c) */
 #endif
         void *it = HEAP_ALLOC(0x5Cu);
         if (it) MENU_ADD(it, parent, PAGE_NAME, FNADDR(um_build), 0u);    /* USB Audio bleibt oben (oft gebraucht) */
@@ -375,7 +392,8 @@ static void parse_cfg(const char *b, uint32_t n) {
             if (eq - s == 5u && val < NSEND) { uint32_t m = 0; while (m < 5u && b[s + m] == INKEY[q][m]) m++; if (m == 5u) u->ins[q] = val; }
         if (eq - s == 5u && b[s] == 'c' && b[s + 1] == 'o' && b[s + 2] == 'l' && b[s + 3] == 'o' && b[s + 4] == 'r' && val <= 2) CBS->mode = val;   /* 045 */
         for (uint32_t q = 0; q < RS_N; q++)                 /* 045: rwait= / rpause= (12.11.: keepsel=) */
-            if (eq - s == slen(RSKEY[q]) && val <= 1) { uint32_t m = 0; while (m < eq - s && b[s + m] == RSKEY[q][m]) m++; if (m == eq - s) RS->v[q] = val; }
+            if (eq - s == slen(RSKEY[q]) && val <= (int32_t)RSMAX[q]) { uint32_t m = 0; while (m < eq - s && b[s + m] == RSKEY[q][m]) m++; if (m == eq - s) RS->v[q] = val; }
+        if (eq - s == 3u && b[s] == 'c' && b[s + 1] == 'p' && b[s + 2] == 'u' && val <= 1) CM->on = val;   /* 0.3 F22 */
     }
 }
 
@@ -409,7 +427,8 @@ static void try_load(void) {
     if (u->loaded) { u->stereo_saved = (u->load_res & 0x10000u) ? u->stereo : 0; u->stereo_seen = u->stereo; }
     if (u->loaded) for (uint32_t q = 0; q < 2u; q++) { u->ins_saved[q] = (u->load_res & 0x10000u) ? u->ins[q] : 0; u->ins_seen[q] = u->ins[q]; }
     if (u->loaded) { CBS->saved = (u->load_res & 0x10000u) ? CBS->mode : 0; CBS->seen = CBS->mode; }   /* 045 */
-    if (u->loaded) for (uint32_t q = 0; q < RS_N; q++) { RS->saved[q] = (int8_t)((u->load_res & 0x10000u) ? RS->v[q] : 1); RS->seen[q] = (int8_t)RS->v[q]; }
+    if (u->loaded) for (uint32_t q = 0; q < RS_N; q++) { RS->saved[q] = (int8_t)((u->load_res & 0x10000u) ? RS->v[q] : RSDEF[q]); RS->seen[q] = (int8_t)RS->v[q]; }
+    if (u->loaded) { CM->saved = (u->load_res & 0x10000u) ? CM->on : 1; CM->seen = CM->on; }   /* 0.3 F22 */
 }
 
 static void put_line(char *b, uint32_t *n, const char *key, int32_t v) {
@@ -431,7 +450,8 @@ static void save(void) {
     int32_t snap_st = u->stereo ? 1 : 0;
     int32_t snap_in[2] = { u->ins[0], u->ins[1] };
     int32_t snap_cb = CBS->mode;
-    int32_t snap_rs[RS_N] = { RS->v[0], RS->v[1], RS->v[2] };
+    int32_t snap_rs[RS_N] = { RS->v[0], RS->v[1], RS->v[2], RS->v[3] };
+    int32_t snap_cm = CM->on;                           /* 0.3 F22 */
     if (fil && buf) {
         uint32_t n = 0;
         for (const char *s = HDR; *s && n < 200u; s++) buf[n++] = *s;
@@ -443,6 +463,8 @@ static void save(void) {
         put_line(buf, &n, RSKEY[0], snap_rs[0]);            /* 045 (11.11.) */
         put_line(buf, &n, RSKEY[1], snap_rs[1]);
         put_line(buf, &n, RSKEY[2], snap_rs[2]);            /* 12.11.: keepsel= */
+        put_line(buf, &n, RSKEY[3], snap_rs[3]);            /* 055: multilfo= */
+        put_line(buf, &n, "cpu", snap_cm);                 /* 0.3 F22 */
         for (uint32_t i = 0; i < FIL_SIZE; i++) ((volatile uint8_t *)fil)[i] = 0;
         uint32_t bw = 0;
         int r = F_OPEN(fil, CFG_PATH, FA_WRITE_NEW);
@@ -456,7 +478,7 @@ static void save(void) {
     if (buf) FREE(buf);
     if (ok) { u->saves++; u->save_fail = 0; }
     else { u->save_err++; u->save_fail++; }
-    if (ok || u->save_fail >= 5u) { for (uint32_t k = 0; k < NV; k++) u->saved[k] = snap[k]; u->stereo_saved = snap_st; u->ins_saved[0] = snap_in[0]; u->ins_saved[1] = snap_in[1]; CBS->saved = snap_cb; RS->saved[0] = (int8_t)snap_rs[0]; RS->saved[1] = (int8_t)snap_rs[1]; RS->saved[2] = (int8_t)snap_rs[2]; }   /* Karte defekt: nicht endlos */
+    if (ok || u->save_fail >= 5u) { for (uint32_t k = 0; k < NV; k++) u->saved[k] = snap[k]; u->stereo_saved = snap_st; u->ins_saved[0] = snap_in[0]; u->ins_saved[1] = snap_in[1]; CBS->saved = snap_cb; RS->saved[0] = (int8_t)snap_rs[0]; RS->saved[1] = (int8_t)snap_rs[1]; RS->saved[2] = (int8_t)snap_rs[2]; RS->saved[3] = (int8_t)snap_rs[3]; CM->saved = snap_cm; }   /* Karte defekt: nicht endlos. 15.12.: saved[3] fehlte → Multi LFO ≠ Standard schrieb die Datei alle 1,5 s neu */
     u->t_change = MILLIS();                                 /* naechster Versuch fruehestens nach SAVE_DELAY_MS */
 }
 
@@ -569,9 +591,14 @@ void um_poll(void) {
     if (CBS->mode != CBS->seen) { CBS->seen = CBS->mode; moved = 1; }
     if (CBS->mode != CBS->saved) diff = 1;
     if (RS->magic == RS_MAGIC) for (uint32_t q = 0; q < RS_N; q++) {   /* 045 (11.11.) */
-        if (RS->v[q] < 0 || RS->v[q] > 1) RS->v[q] = 1;
+        if (RS->v[q] < 0 || RS->v[q] > RSMAX[q]) RS->v[q] = RSDEF[q];
         if (RS->v[q] != RS->seen[q]) { RS->seen[q] = (int8_t)RS->v[q]; moved = 1; }
         if (RS->v[q] != RS->saved[q]) diff = 1;
+    }
+    if (CM->magic == CM_MAGIC) {                            /* 0.3 F22 */
+        if (CM->on < 0 || CM->on > 1) CM->on = 1;
+        if (CM->on != CM->seen) { CM->seen = CM->on; moved = 1; }
+        if (CM->on != CM->saved) diff = 1;
     }
     if (moved) u->t_change = now;
     if (diff && now - u->t_change >= SAVE_DELAY_MS) save();
@@ -583,6 +610,7 @@ int um_rec_stereo(void) { return UM->magic == UM_MAGIC && UM->stereo == 1; }
 int um_rec_wait(void)  { return RS->magic != RS_MAGIC || RS->v[0] != 0; }
 int um_rec_pause(void) { return RS->magic != RS_MAGIC || RS->v[1] != 0; }
 int um_keep_sel(void)  { return RS->magic != RS_MAGIC || RS->v[2] != 0; }   /* 12.11.: pf.c */
+int um_multi_lfo(void) { return (RS->magic == RS_MAGIC && RS->v[3] >= 0 && RS->v[3] <= 11) ? (int)RS->v[3] : 0; }   /* 055: lfo.c */
 int um_get(uint32_t k) { return (UM->magic == UM_MAGIC && k < NV) ? (int)UM->v[k] : -1; }
 int um_set(uint32_t k, int32_t v) {
     if (UM->magic != UM_MAGIC || k >= NV || v < 0 || v > VMAX[k]) return 0;

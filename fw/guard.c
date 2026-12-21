@@ -12,15 +12,19 @@
  *                 ldr ip,=SN_FLAG; ldr ip,[ip]; cmp ip,#SN_BAD; beq.w <Original-Ziel>; b.w <unser Code>
  *   sn_gen      Generator-Methode der Randomize-Listen (NIS_VT): bad → Wert unveraendert zurueck.
  *   Listen NIS_LIST/AUD_LIST + Namen liegen ebenfalls im Kopf (nis.c, Abschnitte .head.*).
- * Merker: nur der Wert SN_BAD fuehrt ins Original; leerer/zufaelliger RAM = normal (Tests, Kaltstart vor sn_guard).
+ * Merker (052, 24.11.): NUR SN_GOOD führt in unseren Code; zufälliger RAM (vor sn_guard, z. B. Interrupts beim Start) = Original.
+ *   Vorher war es umgekehrt (nur BAD = Original). Mit dem ext-Bereich sprang die Play vor sn_guard in leeren Flash und hing.
  * Grenze: Ist der Kopf selbst beschaedigt, hilft nur der Not-Flash (kurz Reset waehrend des Betriebs).
  * RAM: SN_FLAG 0x1FFF9A38 (frei zwischen rx_t 0x1FFF9A08–37 und rs_t 0x1FFF9A40).
  */
 #include <stdint.h>
+#include "ext_load.h"
+#include "envyu_ram.h"
 
 #define SN_MAGIC   0x564E4553u                    /* "SENV" */
 #define SN_BAD     0xA5A5A5A5u                    /* als Thumb-2-Immediate kodierbar (0xXYXYXYXY) */
-#define SN_NVEN    52u   /* 17.11.: 80 → 52 (43 belegt), Code muss unter 0xC3000 bleiben (Bootloader schreibt darueber nicht) */
+#define SN_GOOD    0x5A5A5A5Au                    /* 052: NUR dieser Wert führt in unseren Code (Weichen, sn_gen, loop_boot) */
+#define SN_NVEN    64u   /* 11.12.: 52 → 64 (Randomize-Liste, Filtertypen; Stubs); 17.11.: 80 → 52 (43 belegt), Code muss unter 0xC3000 bleiben (Bootloader schreibt darueber nicht) */
 #define SN_VSIZE   24u
 #define BASE       0x000B069Cu
 
@@ -35,6 +39,10 @@ uint32_t host_sn_flag;
 
 __attribute__((used, section(".head.hdr"), aligned(4)))
 const volatile sn_hdr_t SN_HDR = { SN_MAGIC, 0u, 0u, 0u };          /* Laenge/CRC traegt veneer.py ein */
+
+/* 052: Erwartung an den ext-Bereich (Länge, CRCs), trägt ext_pack.py nach dem Linken ein */
+__attribute__((used, section(".head.data"), aligned(4)))
+const volatile ext_expect_t EXT_EXPECT = { EXT_MAGIC, 0u, 0u, 0u };
 
 __attribute__((used, section(".head.ven"), aligned(4)))
 const volatile uint8_t SN_VENEERS[SN_NVEN * SN_VSIZE] = { 0 };       /* Weichen traegt veneer.py ein */
@@ -78,15 +86,61 @@ static void sn_stock(void) {
     for (uint32_t i = 0; i < 0x40u; i += 4u) *(volatile uint32_t *)(0x1FFFB900u + i) = 0;   /* NIS-Namen (Randomize) leer */
 }
 
+/* 052: Zweistufig. Hauptbild (< 0xC3000, vom Bootloader) + ext-Bereich (ab 0xC3000, von ext_load aus der .ppf).
+ * Beide gültig → normal. Sonst Original-Firmware (alle Weichen ins Original); ist nur ext ungültig, läuft loop_boot weiter
+ * und der Lader schreibt ext aus der .ppf, danach Neustart. */
 __attribute__((used, section(".head.text")))
-void sn_guard(void) {
+static int sn_main_ok(void) {
     const volatile sn_hdr_t *h = &SN_HDR;
     uint32_t len = h->len;
-    int ok = h->magic == SN_MAGIC && len >= sizeof(sn_hdr_t) && len <= 0x4F964u
-             && sn_crc((const volatile uint8_t *)BASE, len, (uint32_t)((uintptr_t)&h->crc - BASE)) == h->crc;
-    if (ok) { SN_FLAG = 0u; sl_init(); return; }
+    return h->magic == SN_MAGIC && len >= sizeof(sn_hdr_t) && len <= 0x12964u
+           && sn_crc((const volatile uint8_t *)BASE, len, (uint32_t)((uintptr_t)&h->crc - BASE)) == h->crc;
+}
+
+/* 054 (27.11.): Kaltstart-Fehler aus 052. "bl usb_init" bei 0x13810 (_init_Teensyduino_internal_) läuft im ResetHandler
+ * VOR init_array, also vor sn_guard. Über eine Weiche lief dort nach dem Einschalten (Merker = Zufall) immer das Original:
+ * um_early_init/ua_init fehlten → kein USB am Rechner, Menü ohne USB Audio/envyu Settings/Norns Mode. Nach einem
+ * Software-Neustart (Flash, Lader) stand GOOD noch im RAM → alles ging. Jetzt prüft der Kopf hier selbst (ohne Weiche). */
+void usbinit_hook(void);
+__attribute__((used, section(".head.text")))
+void usbinit_boot(void) {
+    if (sn_main_ok() && ext_flash_ok_mem((const ext_expect_t *)&EXT_EXPECT)) { SN_FLAG = SN_GOOD; usbinit_hook(); return; }
+    SN_FLAG = SN_BAD;
+    ((void (*)(void))0x00013529u)();                               /* Original usb_init */
+}
+
+__attribute__((used, section(".head.text")))
+void sn_guard(void) {
+    int ok = sn_main_ok();
+#ifdef STOCK_MIN                                                   /* Experiment 24.11.: Original-Modus wie 049-Notfall */
+    (void)ok; SN_FLAG = SN_BAD; sn_stock(); return;
+#endif
+    ENV->main_bad = ok ? 0u : ENV_MAIN_BAD; ENV->state = 0u; ENV->res = 0u; ENV->ms = 0u;
+    if (ok && ext_flash_ok_mem((const ext_expect_t *)&EXT_EXPECT)) { SN_FLAG = SN_GOOD; sl_init(); return; }
     SN_FLAG = SN_BAD;
     sn_stock();
+}
+
+/* 052: Hauptschleife (Patchstelle 0xBD70, OHNE Weiche): Original-Aufruf, dann USB-Werkzeug (immer), dann Funktionen
+ * (ext gültig) oder der ext-Lader (Original-Modus, Hauptbild gut). Hauptbild beschädigt → nur der Original-Aufruf. */
+void up_poll(void);
+void ext_poll(void);
+void loop_ext(void);
+void wv_guard(void);                                                /* wave.c (Hauptbild) */
+__attribute__((used, section(".head.text")))
+void loop_boot(void *hal) {
+#ifndef STOCK_MIN
+    /* 13.12.: vor dem Bild Firmware-Felder unter unseren Seiten verbergen (sonst blitzt die alte Seite ein Bild lang auf) */
+    if (ENV->main_bad != ENV_MAIN_BAD && SN_FLAG == SN_GOOD) wv_guard();
+#endif
+    ((void (*)(void *))0x0000371Du)(hal);                          /* Original-Ziel von 0xBD70 (HAL-Update) */
+#ifdef STOCK_MIN
+    return;
+#endif
+    if (ENV->main_bad == ENV_MAIN_BAD) return;
+    up_poll();
+    if (SN_FLAG != SN_GOOD) { ext_poll(); return; }
+    loop_ext();
 }
 
 /* Generator-Methode (NIS_VT[0]): r0 gen, r1 Tripel, r2 Kandidat, r3 Original; s16/r7 wie nis_gen_entry */
@@ -95,8 +149,8 @@ void sn_gen(void) {
     __asm volatile (
         "ldr   ip, =0x1FFF9A38\n"
         "ldr   ip, [ip]\n"
-        "cmp   ip, #0xA5A5A5A5\n"
-        "bne   1f\n"
+        "cmp   ip, #0x5A5A5A5A\n"                  /* 052: nur SN_GOOD → unser Generator */
+        "beq   1f\n"
         "mov   r0, r3\n"                      /* beschaedigt: Wert unveraendert */
         "bx    lr\n"
         "1: b.w nis_gen_entry\n"
@@ -104,4 +158,4 @@ void sn_gen(void) {
 }
 #endif
 
-int sn_mod_ok(void) { return SN_FLAG != SN_BAD; }
+int sn_mod_ok(void) { return SN_FLAG == SN_GOOD; }

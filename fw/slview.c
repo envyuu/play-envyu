@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include "slicer.h"
 #include "slview.h"
+int ds_sig_model(const int16_t *d, uint32_t len);   /* 052: ds_play.c (ext) */
 #include "wave.h"
 #include "tap.h"
 
@@ -53,6 +54,26 @@ __attribute__((weak)) uint8_t host_sv_ram[0xC0];
 
 #define SV_MAGIC    0x5356E029u
 #ifndef HOST_TEST
+#include "projsafe.h"
+/* ---------- 32 KB SDRAM ---------- */
+#define XR_SMP    0x4000u                                       /* Samples = 32 KB; Sample-Speicher 323 s → 322,6 s */
+#define CAP0      0x00D92F3Au                                   /* Kapazitaet, die FUN_0001AD40 bei jedem Start setzt */
+#define R32(a)    (*(volatile uint32_t *)(uintptr_t)(a))
+void *ext_ram(uint32_t off, uint32_t n) {
+    uint32_t l = (*(volatile uint32_t *)0x1FFF72E0u);
+    if (l != 0x1FFF69BCu || off + n > 2u * XR_SMP) return 0;
+    uint32_t cap = R32(l + 0x10u), base = R32(l + 0xCu), end = R32(l + 0x14u);
+    if (base != 0x704D900Cu) return 0;
+    if (cap == CAP0) {
+        if (end < base || end > base + 2u * (CAP0 - XR_SMP)) return 0;   /* Speicher schon voll: Aufrufer nimmt den Heap */
+        R32(l + 0x10u) = cap = CAP0 - XR_SMP;
+    }
+    if (cap != CAP0 - XR_SMP) return 0;
+    return (void *)(uintptr_t)(base + 2u * cap + off);
+}
+#undef R32
+#endif
+#ifndef HOST_TEST
 typedef struct { uint32_t magic, key, t_ms; char a[18], b[18]; } sfc_t;   /* Zwischenspeicher 0x1FFFB780 (frei) */
 #define SFC ((volatile sfc_t *)0x1FFFB780u)
 _Static_assert(0x1FFFB780u + sizeof(sfc_t) <= 0x1FFFB900u, "sfc_t vor NIS");
@@ -62,7 +83,8 @@ _Static_assert(0x1FFFB780u + sizeof(sfc_t) <= 0x1FFFB900u, "sfc_t vor NIS");
 
 void sv_reset(void) {
     volatile uint32_t *z = (volatile uint32_t *)(void *)SV;
-    for (uint32_t i = 0; i < sizeof(sv_t) / 4u; i++) z[i] = 0;
+    for (uint32_t i = 0; i < sizeof(sv_t) / 4u; i++)
+        if (i < 0x14u / 4u || i >= 0x34u / 4u) z[i] = 0;  /* 11.12.: frei_ (0x14…0x33) = pp_t der Paarseite (pairpage.h), bleibt */
     SV->magic = SV_MAGIC;
 #ifndef HOST_TEST
     SFC->magic = 0;                                       /* 045: Fokus-Zwischenspeicher Sample/Folder */
@@ -74,7 +96,13 @@ sv_x_t *sv_xget(int create) {
     volatile sv_t *v = SV;
     if (v->magic != SV_MAGIC) return 0;
     if (!v->x && create) {
+#ifdef HOST_TEST
         volatile uint8_t *p = (volatile uint8_t *)ALLOC(sizeof(sv_x_t));
+#else                                                     /* 20.12.: ins SDRAM (4,4 KB), Heap nur als Rueckfall */
+        _Static_assert(XR_SV + sizeof(sv_x_t) <= 0x8000u, "ext_ram: sv_x_t");
+        volatile uint8_t *p = (volatile uint8_t *)ext_ram(XR_SV, sizeof(sv_x_t));
+        if (!p) p = (volatile uint8_t *)ALLOC(sizeof(sv_x_t));
+#endif
         if (!p) return 0;
         for (uint32_t i = 0; i < sizeof(sv_x_t); i++) p[i] = 0;
         ((sv_x_t *)(uintptr_t)p)->sc_t = 8u;
@@ -196,6 +224,7 @@ static int32_t step_get(uint32_t st, uint32_t idx);
 uint32_t sl_orig_fmt(uint32_t idx);                     /* slicer.c (045) */
 #ifndef HOST_TEST
 static uint32_t cur_track(void);
+static uint32_t held_tracks(void);
 static int kb_active(uint32_t ed);
 #endif
 #ifdef HOST_TEST
@@ -216,9 +245,21 @@ int sv_multi_held(void) {
 /* 045: Bildschirm der Firmware neu zeichnen wie bei jedem Seitenwechsel (FUN_000307c4(Manager, aktiver Bildschirm): gleicher
  * Bildschirm → nur dessen vt+0x0C). Aufruf beim Verlassen von View, damit keine leere Seite stehen bleibt. */
 /* 13.11.: aktiver Bildschirm der Firmware (Seitenverwaltung = UI+8, +0x2FC), 0 = unbekannt */
+/* UI-Objekt: aus dem ersten Knob/Tastendruck (SV->ui), vorher der UI-Zuhoerer *(g_controls+0xB80) (Btn_cbPress 0x4BF8).
+ * 13.12. (Detektiv): sv_fw_screen nahm nur SV->ui → View aus, bevor je ein Knob benutzt wurde = Step-Seite blieb in Firmware-Optik. */
+static uint32_t ui_obj(void) {
+    uint32_t ui = SV->ui;
+    if (ui >= 0x1FFF0000u && ui < 0x20030000u && !(ui & 3u)) return ui;
+#ifndef HOST_TEST
+    uint32_t c = *(volatile uint32_t *)0x200004A0u;
+    ui = (c >= 0x1FFF0000u && c < 0x20030000u && !(c & 3u)) ? *(volatile uint32_t *)(c + 0xB80u) : 0u;
+    if (ui >= 0x1FFF0000u && ui < 0x20030000u && !(ui & 3u)) return ui;
+#endif
+    return 0u;
+}
 uint32_t sv_fw_screen(void) {
 #ifndef HOST_TEST
-    uint32_t ui = SV->ui;
+    uint32_t ui = ui_obj();
     if (SV->magic != SV_MAGIC || ui < 0x1FFF0000u || ui >= 0x2003FF00u) return 0;
     uint32_t sm = *(volatile uint32_t *)(ui + 8u);
     if (sm < 0x1FFF0000u || sm >= 0x2003FF00u) return 0;
@@ -409,6 +450,12 @@ int32_t sv_sample(uint32_t t) {
     volatile sv_t *v = SV;
     return (v->magic == SV_MAGIC && t < 8u) ? (int32_t)v->sample[t] - 1 : -1;
 }
+/* 056: Spur-Sample setzen (Fixed), wird mit engines.cfg gespeichert */
+void sv_set_sample(uint32_t t, int32_t smp) {
+    volatile sv_t *v = SV;
+    if (v->magic != SV_MAGIC || t >= 8u || smp < 0 || smp >= 0x7FFF) return;
+    if (v->sample[t] != (int16_t)(smp + 1)) { v->sample[t] = (int16_t)(smp + 1); v->dirty = 1; }
+}
 #ifndef HOST_TEST
 /* 17.11.: Spur ohne festes Sample (nach dem Start der Normalfall): Pads in View spielen das Sample des ersten gesetzten Steps
  * (wv_track_sample), abgespielte Steps nahmen aber ihr eigenes – ein neuer Step das der Vorlage → Pad und Step klangen
@@ -517,7 +564,10 @@ int32_t sv_cfg_get(uint32_t t, uint32_t i) {
     case 17: return gr_cfg(t)->ltgt;
     case 18: return gr_cfg(t)->pmode;
     case 19: return gr_cfg(t)->speed == 100u ? 0 : gr_cfg(t)->speed;
-    case 20: return gr_cfg(t)->rate == 10u ? 0 : gr_cfg(t)->rate;
+    case 20: return 0;                                   /* 10.12.: alte Grain Rate, wird nicht mehr geschrieben */
+    case 22: return gr_cfg(t)->dens == GR_DENS_DEF ? 0 : (int32_t)gr_cfg(t)->dens + 1;
+    case 23: return gr_cfg(t)->jit;
+    case 24: { gr_cfg_t *c_ = gr_cfg(t); uint32_t x_ = c_->cdir + 4u * c_->nlen; return x_ ? (int32_t)x_ + 1 : 0; }   /* 10.12.: b = Wolken-Richtung + 4 · Length + 1 */
     case 9: { sv_x_t *e = sv_xget(0); return e ? e->gmode[t] : 0; }
     case 21: { sv_x_t *e = sv_xget(0); return e ? e->nudge[t] : 0; }   /* 045 */
     default: return 0;
@@ -544,10 +594,19 @@ void sv_cfg_set(uint32_t t, uint32_t i, int32_t x) {
     else if (i == 18u && x >= 0 && x <= 3) gr_cfg(t)->pmode = (uint8_t)x;
     else if (i == 19u && x >= 5 && x <= 200) gr_cfg(t)->speed = (uint8_t)x;
     else if (i == 20u && x >= 10 && x <= 100) gr_cfg(t)->rate = (uint8_t)x;
+    else if (i == 22u && x >= 1 && x <= 101) gr_cfg(t)->dens = (uint8_t)(x - 1);
+    else if (i == 23u && x >= 0 && x <= 100) gr_cfg(t)->jit = (uint8_t)x;
+    else if (i == 24u && x >= 1 && x <= 32) { gr_cfg(t)->cdir = (uint8_t)((x - 1) & 3); gr_cfg(t)->nlen = (uint8_t)((x - 1) >> 2); }
 }
 
 #ifdef HOST_TEST
 int sv_steps_held_now(void) { return 0; }
+int32_t sv_held_param(uint32_t t, uint32_t idx, int32_t delta, int32_t lo, int32_t hi, int32_t dflt) { (void)t; (void)idx; (void)delta; (void)lo; (void)hi; (void)dflt; return -32768; }
+int32_t sv_held_lkbits(uint32_t t) { (void)t; return -1; }
+int32_t sv_held_lock(uint32_t t, uint32_t idx, int32_t delta, int32_t lo, int32_t hi, int32_t tv, int32_t ptv, int *lk) { (void)t; (void)idx; (void)delta; (void)lo; (void)hi; (void)tv; (void)ptv; *lk = 0; return -32768; }
+int32_t sv_held_len(uint32_t t, int delta, uint32_t trk, int *lk) { (void)t; (void)delta; (void)trk; *lk = 0; return -1; }
+uint32_t sv_held_first(uint32_t t) { (void)t; return 0u; }
+int sv_sl_field(uint32_t t, uint32_t knob, uint32_t alt, char *name, char *val) { (void)t; (void)knob; (void)alt; name[0] = 0; val[0] = 0; return 0; }
 #endif
 #ifndef HOST_TEST
 static uint32_t put_u(char *b, uint32_t n, uint32_t v) {
@@ -565,9 +624,32 @@ static uint32_t cur_track(void) {
         SV->last_t = t + 1u;
         return t;
     }
-    return SV->last_t ? SV->last_t - 1u : 8u;           /* sonst die zuletzt gewaehlte (Steps setzen loescht die Auswahl) */
+    uint32_t h = held_tracks();                         /* 055j: Spur eines gehaltenen Steps (auch ohne Markierung) */
+    if (h && !(h & (h - 1u))) {
+        uint32_t t = 0; while (!(h & 1u)) { h >>= 1; t++; }
+        if (t < 8u) { SV->last_t = t + 1u; return t; }
+    }
+    /* sonst die zuletzt gewaehlte (Steps setzen loescht die Auswahl); 055j: nach dem Start Spur 1 statt keiner –
+     * vorher zeigte View nach Neustart/Update die Original-Seiten, bis einmal eine Spur markiert war (Geraet 07.12.) */
+    return SV->last_t ? SV->last_t - 1u : 0u;
 }
 static int kb_active(uint32_t ed) { return *(volatile uint8_t *)(ed + 0x18u) != 0; }
+int sv_menu_on(void);
+/* 11.12.: View aktiv (Tastatur-Editor an, kein Menue) – fuer wave.c (Bezug Vorlage) und pairpage.c */
+int sv_view_on(void) {
+    uint32_t ed = EDITOR;
+    if (SV->magic != SV_MAGIC || ed < 0x1FFF0000u || ed >= 0x20030000u || (ed & 3u) || *(volatile uint32_t *)ed != ED_VT) return 0;
+    return kb_active(ed) && !sv_menu_on();
+}
+int gp_view(uint32_t t) __attribute__((weak));               /* 0.3: grpage.c (ext) */
+int mp_view(uint32_t t) __attribute__((weak));               /* 0.3: Hauptseite mainpage.c (ext) */
+int mp_knob(uint32_t knob, int delta) __attribute__((weak));
+int mp_touch(uint32_t knob, int ev) __attribute__((weak));
+int gp_knob(uint32_t knob, int delta) __attribute__((weak));
+int gp_touch(uint32_t knob, int ev) __attribute__((weak));
+int gp_enc(int delta) __attribute__((weak));
+int pp_enc(int delta) __attribute__((weak));              /* 0.3 (11.12.): pairpage.c */
+static uint32_t granular_mask(void) { uint32_t m = 0; for (uint32_t t = 0; t < 8u; t++) if (sl_is_granular(SL->mode[t])) m |= 1u << t; return m; }
 /* gehaltene Grid-Pads: Editor +0x88…+0x97, Bit (Step + Spur*16), gesetzt beim Druecken, geloescht beim Loslassen
  * (FUN_00039c10). Frueher hier Editor+0x3C/+0x40 – das ist aber der Vektor der gehaltenen TASTATUR-Noten
  * (Tastatur Editor+0x14, +0x28), deshalb wurde in 026 nie auf Steps geschrieben. */
@@ -590,8 +672,8 @@ static void set_slice(uint32_t ed, uint32_t k) {
 static int until(uint32_t t) { return (int32_t)(t - NOW()) > 0; }
 /* Fokus der zwei linken Tasten wie SeqCtl_knobTurn: FUN_0001ff7c(seq) != 0 → unterer Parameter */
 static int alt_focus(void) {
-    uint32_t ui = SV->ui;
-    if (ui < 0x1FFF0000u || ui >= 0x20030000u || (ui & 3u)) return 0;
+    uint32_t ui = ui_obj();                               /* 0.3: auch vor dem ersten Knob/Tastendruck */
+    if (!ui) return 0;
     uint32_t seq = *(volatile uint32_t *)(ui + 0xCu);
     if (seq < 0x1FFF0000u || seq >= 0x20030000u) return 0;
     return ((uint32_t (*)(uint32_t))0x0001FF7Du)(seq) != 0u;
@@ -607,7 +689,14 @@ int sv_menu_on(void) {
     uint32_t sm = *(volatile uint32_t *)(ui + 8u);
     if (sm < 0x1FFF0000u || sm >= 0x20030000u) return 0;
     uint32_t scr = *(volatile uint32_t *)(sm + 0x2FCu);
-    return scr >= 0x1FFF0000u && scr < 0x20030000u && *(volatile uint32_t *)scr == 0x000A97E0u;
+    if (scr < 0x1FFF0000u || scr >= 0x20030000u) return 0;
+    uint32_t vt = *(volatile uint32_t *)scr;
+    /* 14.12. (Geraet, Nutzer): Browser „Load Sample Pack“/„View Sample Pool“/„Load Files or Folders“ (0xA9798) und „Open Project“
+     * (0xA94A4) wurden von Granular-/View-Seiten uebermalt (per PEEK am offenen Dialog gelesen). Statt Liste: nur die Familie der
+     * Parameter-Ansichten (Editor 0xA06B8, Step-Seite 0xA0888: vt[1] = 0x2F0A1) ist „kein Menue“, jeder andere Bildschirm schon. */
+    if (vt == 0x000A97E0u || vt == 0x000A9798u || vt == 0x000A94A4u) return 1;
+    if (vt < 0x9A000u || vt >= 0xAE000u) return 0;           /* unbekannt (RAM-vtable o. ae.): wie bisher kein Menue */
+    return ((const volatile uint32_t *)vt)[1] != 0x0002F0A1u;
 #endif
 }
 uint32_t sv_page_track(void) {
@@ -618,6 +707,27 @@ uint32_t sv_page_track(void) {
     if (ed < 0x1FFF0000u || ed >= 0x20030000u || *(volatile uint32_t *)ed != ED_VT || !kb_active(ed)) return 8u;
     uint32_t t = cur_track();
     return (t < 8u && (sl_slices(s->mode[t]) || sl_is_granular(s->mode[t]))) ? t : 8u;
+}
+/* 052: Spur für die DS-Seite: View aktiv, normale Spur (kein Slicer/Granular), Sample der Spur ist ein DS-WAV */
+static uint32_t ds_view_track(void) {
+    volatile sv_t *v = SV; volatile sl_t *s = SL;
+    if (v->magic != SV_MAGIC || s->magic != SL_MAGIC || sv_menu_on()) return 8u;
+    uint32_t ed = EDITOR;
+    if (ed < 0x1FFF0000u || ed >= 0x20030000u || *(volatile uint32_t *)ed != ED_VT || !kb_active(ed)) return 8u;
+    uint32_t t = cur_track();
+    if (t >= 8u || !SL_PLAIN(s->mode[t])) return 8u;   /* 056: DS auch auf Fixed-Spuren */
+    uint32_t d, fr;
+    if (!wv_ds_sample(t, &d, &fr)) return 8u;                /* gehaltener Step (Nutzer 24.11.), sonst Sample der Spur */
+    return ds_sig_model((const int16_t *)(uintptr_t)d, fr) >= 0 ? t : 8u;
+}
+/* 0.3: Spur fuer die Hauptseite: View aktiv, normale/Fixed-Audiospur, kein DS-WAV (das hat seine eigene Seite) */
+static uint32_t mp_view_track(void) {
+    volatile sv_t *v = SV; volatile sl_t *s = SL;
+    if (v->magic != SV_MAGIC || s->magic != SL_MAGIC || sv_menu_on()) return 8u;
+    uint32_t ed = EDITOR;
+    if (ed < 0x1FFF0000u || ed >= 0x20030000u || *(volatile uint32_t *)ed != ED_VT || !kb_active(ed)) return 8u;
+    uint32_t t = cur_track();
+    return (t < 8u && SL_PLAIN(s->mode[t])) ? t : 8u;
 }
 /* Wert des Standard-Steps mit dem Formatter der Firmware (Tabelle 0x1FFF7918: Eintrag +0x10), sonst der Text der Seite */
 static void tmpl_text(uint32_t idx, char *d, uint32_t max, const volatile char *fallback) {
@@ -678,12 +788,6 @@ static void scan_poll(void) {
 
 /* 039: Seite Granular. Rueckgabe Fokus; Texte in a/b, top */
 static const char *const DIRN[6] = { "Forward", "Reverse", "Ping-Pong", "Random", "Scan Bounce", "Random Walk" };
-static const char *const TGTN[4] = { "Position", "Spray", "Size", "Pitch" };
-static uint32_t put_hz(char *b, uint32_t j, uint32_t mhz) {
-    j = put_u(b, j, mhz / 1000u);
-    if (mhz < 10000u) { b[j++] = '.'; j = put_u(b, j, (mhz % 1000u) / 100u); if (mhz < 1000u && mhz / 10u % 10u) j = put_u(b, j, mhz / 10u % 10u); }
-    return put_s(b, j, " Hz");
-}
 static uint32_t gr_texts(uint32_t t, uint32_t kn, int alt, char *top, char *a, char *b) {
     volatile sl_t *s = SL;
     const gr_cfg_t *c = gr_cfg(t);
@@ -704,16 +808,13 @@ static uint32_t gr_texts(uint32_t t, uint32_t kn, int alt, char *top, char *a, c
         j = put_s(a, 0, "Scan "); if (o) a[j++] = o < 0 ? '-' : '+'; j = put_u(a, j, (uint32_t)(o < 0 ? -o : o)); a[j++] = '%'; a[j] = 0;
         j = put_s(b, 0, "Spray "); j = put_u(b, j, c->spray); b[j++] = '%'; b[j] = 0;
     } else if (kn == 14u) {
-        j = put_s(a, 0, "Window "); j = put_u(a, j, c->win); a[j++] = '%'; a[j] = 0;
+        j = put_s(a, 0, "Shape "); j = put_u(a, j, c->win); a[j++] = '%'; a[j] = 0;
         j = put_s(b, 0, "Pitch Spray "); b[put_u(b, j, c->pspray)] = 0;
-    } else if (kn == 5u) {
-        j = put_s(a, 0, "LFO "); j = put_hz(a, j, gr_lfo_mhz(c->lrate)); a[j] = 0;
-        j = put_s(b, 0, TGTN[c->ltgt & 3u]); b[j++] = ' '; j = put_u(b, j, c->ldepth); b[j++] = '%'; b[j] = 0;
     } else if (kn == 3u) {
         sample_focus(t, a, b);                            /* 045: oben "Sample 3/40" (Name steht schon oben links), unten der Ordnername */
     } else if (kn == 10u) {                               /* 044: Knob Random: Speed / Rate */
         j = put_s(a, 0, "Speed "); j = put_u(a, j, c->speed); a[j++] = '%'; a[j] = 0;
-        j = put_s(b, 0, "Rate "); j = put_u(b, j, (uint32_t)c->rate * 10u); b[j++] = '%'; b[j] = 0;
+        j = put_s(b, 0, "Density "); j = put_u(b, j, (uint32_t)c->dens); b[j++] = '%'; b[j] = 0;
     } else {
         j = put_u(a, 0, c->n); a[put_s(a, j, " Grains")] = 0;
         j = put_s(b, 0, "Size "); j = put_u(b, j, ms); b[put_s(b, j, " ms")] = 0;
@@ -768,11 +869,21 @@ void sv_poll(void) {
     if (v->magic != SV_MAGIC || s->magic != SL_MAGIC) return;
 #ifndef HOST_TEST
     tpl_poll();                                          /* 045: Vorlage der Slicer-Spur gegen Ueberschreiben durch Step-Beruehren schuetzen */
+    /* 10.12. (Geraet): Step-Beruehren kopiert den Step samt Lock-Bits in die Vorlage, neue Steps erbten so die Locks. Ohne gehaltenen
+     * Step Locks der Vorlage loeschen → neuer Step folgt der Spur (UI gewinnt); Step halten + anderen druecken kopiert weiter mit Locks. */
+    if (!steps_held()) { uint32_t d_ = *(const volatile uint32_t *)(0x1FFF450Cu + 0x7Cu); if (lk_bits(d_)) lk_set_bits(d_, 0u); }
 #endif
     scan_poll();
     uint32_t t = sv_page_track();
-    if (t >= 8u || until(v->fw_until)) { wv_kb(0, 0, 0, 0, "", "", "", 0); return; }
+    if (t >= 8u || until(v->fw_until)) {
+        uint32_t td = until(v->fw_until) ? 8u : ds_view_track();   /* 052: DS-Seite (normale Spur mit DS-WAV) */
+        if (td < 8u) { wv_ds(td); return; }
+        uint32_t tm = until(v->fw_until) ? 8u : mp_view_track();   /* 0.3: Hauptseite (normale/Fixed-Spur) */
+        if (tm < 8u && mp_view && mp_view(tm)) { wv_kb(1, tm, -1, 0x7FFF, "", "", "", 0u); return; }
+        wv_kb(0, 0, 0, 0, "", "", "", 0); return;
+    }
     if (sl_is_granular(s->mode[t])) {                     /* 039 */
+        if (gp_view && gp_view(t)) { wv_kb(1, t, -1, 0x7FFF, "", "", "", 0u); return; }   /* 0.3: Granular-Seite (09.12.: auch mit gehaltenem Step, wie DS) */
         char gt_[24], ga[24], gb[24]; uint32_t kg = v->knob, jg;
         if (steps_held() || !kg || !until(v->foc_until)) kg = 0;
         uint32_t fg = gr_texts(t, kg, alt_focus(), gt_, ga, gb);
@@ -784,6 +895,7 @@ void sv_poll(void) {
         wv_kb(1, t, kk, 0x7FFF, gt_, ga, gb, fg);
         return;
     }
+    if (mp_view) mp_view(t);                             /* 0.3: Hauptseite auch auf Slicer-Spuren (zeichnet statt der Slicer-Ansicht; wv_kb wie bisher) */
     uint32_t n = sl_slices(s->mode[t]);
     int held = steps_held();
     uint32_t nshow = sv_beat_on(t) ? sv_beat_count(t) : n;
@@ -986,7 +1098,7 @@ void sv_kb_hook(uint32_t ed, uint32_t row, uint32_t col, uint32_t ev) {
                 if (a) SLOT_SET(a, 1u, val);
                 if (c && smp >= 0) SLOT_SET(c, 1u, smp);
                 sl_preview_params(t);
-                if (g) { g->hold = 1u; g->rel2 = 0u; }
+                if (g) { g->hold = 1u; g->rel2 = 0u; if (!gr_cfg(t)->drone) { g->scan = 0; g->sdir = 0; } }   /* 10.12.: neues Pad = Wolke beginnt an seiner Position */
                 const uint32_t *nvt = (const uint32_t *)(uintptr_t)*(volatile uint32_t *)node;
                 ((void (*)(uint32_t, uint32_t))nvt[4])(node, (uint32_t)wv_touched_note());
                 v->aud_node = node;
@@ -1178,9 +1290,15 @@ static int enc_held_slice(uint32_t t, int delta, uint32_t ed) {
     return 1;
 }
 
+int nm_enc(uint32_t ui, int delta) __attribute__((weak));   /* 053: Norns Mode (nm.c) */
 __attribute__((used, section(".text.entry_svenc")))
+int lfo_page_enc(int delta) __attribute__((weak));   /* 055e: lfo.c */
 void sv_enc_hook(uint32_t ui, uint32_t id, int delta) {
     volatile sv_t *v = SV;
+    if (nm_enc && nm_enc(ui, delta)) return;
+    if (lfo_page_enc && lfo_page_enc(delta)) return;       /* 055e: LFO-Seite: Encoder nie an das leere Menue (Haenger) */
+    if (wv_ds_enc(delta, sv_shift())) return;              /* DS-Seite: Encoder frei (07.12.), Ereignis nur geschluckt */
+    if (gp_enc && gp_enc(delta)) return;                   /* 0.3: Granular-Seite: Encoder = Reiter CLOUD/SOUND */
     uint32_t t = cur_track();
     if (delta && v->magic == SV_MAGIC && SL->magic == SL_MAGIC && t < 8u && sl_slices(SL->mode[t]) && steps_held() && !sv_menu_on()) {
         uint32_t ed = EDITOR;
@@ -1198,11 +1316,14 @@ void sv_enc_hook(uint32_t ui, uint32_t id, int delta) {
             return;
         }
     }
+    if (pp_enc && !sv_shift() && pp_enc(delta)) return;    /* 0.3 (11.12.): Filter-Paarseite: Encoder = Filtertyp der Spur (nach den Slice-Zweigen) */
     ((void (*)(uint32_t, uint32_t, int))0x0002A849u)(ui, id, delta);
 }
 #endif
 
 /* Sample der Spur weiterschalten (Regler Sample) */
+static void next_sample(uint32_t t, int dir);
+void sv_page_sample(uint32_t t, int dir) { next_sample(t, dir); }   /* 0.3: Granular-Seite (grpage.c) */
 static void next_sample(uint32_t t, int dir) {
     volatile sv_t *v = SV;
     uint8_t cls[255];
@@ -1232,12 +1353,36 @@ static void fine_adj(uint32_t st, int dir) {
 #define SHOW_PARAM(sel)     (((void (*)(uint32_t))0x0002DF81u)(sel))      /* FUN_0002df80: Step-Seite mit aktuellen Werten */
 /* Sample Start (10): nie Slices wechseln, sondern Feinversatz – gehaltene Steps, markierte Spuren (alle Steps) oder Vorlage.
  * Sample (9) bei markierter Slicer-Spur: Sample der Spur wechseln (Slices bleiben), wie +1 bei normalen Spuren. 1 = erledigt */
+static uint32_t held_list(uint32_t t, uint32_t *out, uint32_t max);
 static int out_view_chg(uint32_t ed, int idx, int dir) {
     volatile sl_t *s = SL;
     uint32_t sel = *(volatile uint32_t *)(ed + 8u), sc = *(volatile uint32_t *)(ed + 4u);
     if (sel < 0x1FFF0000u || sel >= 0x2003FF00u || sc < 0x1FFF0000u || sc >= 0x2003FF00u) return 0;
+    if (idx == 9) {                                       /* 14.12. B13 (Geraet): Sample-Knob ausserhalb von View aenderte nur das Step-/Vorlagen-
+                                                           * Sample – Slicer/Granular spielen aber das Spur-Sample (sl_param_hook): Name und Vorhoeren
+                                                           * wechselten, Bild und Wiedergabe nicht. Jetzt Spur-Sample wie in View (next_sample). */
+        uint32_t tm = 0;
+        if (steps_held()) tm = held_tracks();
+        else if (SEL_MASK & 0xFFu) tm = SEL_MASK & 0xFFu;
+        else if (cur_track() < 8u) tm = 1u << cur_track();
+        uint32_t done = 0;
+        for (uint32_t t = 0; t < 8u; t++)
+            if (((tm >> t) & 1u) && (sl_slices(s->mode[t]) || sl_is_granular(s->mode[t]))) {
+                next_sample(t, dir); done |= 1u << t;
+                int32_t ns = sv_sample(t);                    /* Emulator 14.12.: Name kam vom Formatter der Vorlage/des Steps → dort nachziehen */
+                if (ns >= 0) {
+                    step_set(*(const volatile uint32_t *)(0x1FFF450Cu + 0x7Cu), 9u, ns);
+                    uint32_t hs[16], nh = held_list(t, hs, 16u);
+                    for (uint32_t k = 0; k < nh; k++) step_set(hs[k], 9u, ns);
+                }
+            }
+        if (!done) return 0;
+        if (!steps_held() && (SEL_MASK & 0xFFu & ~done)) { uint32_t full = SEL_MASK; SEL_MASK = full & ~done; ORIG_CHG(ed, idx, dir); SEL_MASK = full; }
+        SHOW_PARAM(sel);
+        return 1;
+    }
     if (steps_held()) {
-        if (idx != 10) return 0;                          /* Sample bei gehaltenem Step: wie Original (ein Sample je Spur) */
+        if (idx != 10) return 0;
         volatile uint32_t *h = (volatile uint32_t *)(ed + 0x88u);
         int done = 0;
         for (uint32_t t = 0; t < 8u; t++) {
@@ -1269,28 +1414,217 @@ static int out_view_chg(uint32_t ed, int idx, int dir) {
     SHOW_PARAM(sel);
     return 1;
 }
+/* 09.12. (Geraet): Granular-Seite, gehaltene Steps der Spur t direkt aendern (Weg wie out_view_chg, am Geraet seit 045 bewaehrt).
+ * Vorher FUN_0002cf94 auf den Stellvertreter *(Auswahl+0x80): der ist am Geraet eine Kopie, die Firmware laedt ihn aus dem Step
+ * neu → Position sprang sofort zurueck. delta 0 = nur lesen. Rueckgabe: Wert des ersten gehaltenen Steps, -32768 = keiner. */
+int32_t sv_held_param(uint32_t t, uint32_t idx, int32_t delta, int32_t lo, int32_t hi, int32_t dflt) {
+    uint32_t ed = EDITOR;
+    if (ed < 0x1FFF0000u || ed >= 0x20030000u || t >= 8u) return -32768;
+    uint32_t sel = *(volatile uint32_t *)(ed + 8u), sc = *(volatile uint32_t *)(ed + 4u);
+    if (sel < 0x1FFF0000u || sel >= 0x2003FF00u || sc < 0x1FFF0000u || sc >= 0x2003FF00u) return -32768;
+    uint32_t bits = (((volatile uint32_t *)(ed + 0x88u))[t >> 1] >> ((t & 1u) * 16u)) & 0xFFFFu;
+    if (!bits) return -32768;
+    uint32_t pg = *(volatile uint32_t *)(sc + (t + 0x904u) * 4u) * 16u;
+    int32_t first = -32768;
+    for (uint32_t b = 0; b < 16u; b++) {
+        if (!((bits >> b) & 1u)) continue;
+        uint32_t st = STEP_PTR(sel, t, pg + b);
+        if (!step_ok(st)) continue;
+        int32_t v = step_get(st, idx);
+        int fresh = v < 0;
+        if (fresh) v = dflt;                              /* Parameter am Step noch nicht gesetzt: von der Vorlage aus */
+        if (delta) {
+            v += delta; v = v < lo ? lo : v > hi ? hi : v;
+            if (fresh)                                    /* vt +0x10 setzt und schaltet ein (wie bisher am Stellvertreter) */
+                ((void (*)(uint32_t, uint32_t, int32_t))(((const uint32_t *)(uintptr_t)*(const volatile uint32_t *)st)[0x10 / 4]))(st, idx, v);
+            else step_set(st, idx, v);
+        }
+        if (first == -32768) first = v;
+    }
+    return first;
+}
+/* 10.12.: gehaltene Steps der Spur t sammeln (hoechstens max), Rueckgabe Anzahl */
+static uint32_t held_list(uint32_t t, uint32_t *out, uint32_t max) {
+    uint32_t ed = EDITOR, n = 0;
+    if (ed < 0x1FFF0000u || ed >= 0x20030000u || t >= 8u) return 0;
+    uint32_t sel = *(volatile uint32_t *)(ed + 8u), sc = *(volatile uint32_t *)(ed + 4u);
+    if (sel < 0x1FFF0000u || sel >= 0x2003FF00u || sc < 0x1FFF0000u || sc >= 0x2003FF00u) return 0;
+    uint32_t bits = (((volatile uint32_t *)(ed + 0x88u))[t >> 1] >> ((t & 1u) * 16u)) & 0xFFFFu;
+    uint32_t pg = *(volatile uint32_t *)(sc + (t + 0x904u) * 4u) * 16u;
+    for (uint32_t b = 0; b < 16u && n < max; b++) {
+        if (!((bits >> b) & 1u)) continue;
+        uint32_t st = STEP_PTR(sel, t, pg + b);
+        if (step_ok(st) && lk_step_ok(st)) out[n++] = st;
+    }
+    return n;
+}
+/* 10.12.: Lock-Bits des ersten gehaltenen Steps (−1 = keiner gehalten) – Anzeige */
+int32_t sv_held_lkbits(uint32_t t) { uint32_t st; return held_list(t, &st, 1u) ? (int32_t)lk_bits(st) : -1; }
+/* 14.12.: ms seit der letzten Knob-Raste (0xFFFFFFFF = nie) */
+uint32_t sv_knob_age(void) { sv_x_t *x = sv_xget(0); return (x && x->knob_t) ? NOW() - x->knob_t : 0xFFFFFFFFu; }
+/* 0.3 Hauptseite (mainpage.c): erster gehaltener Step der Spur, 0 = keiner */
+uint32_t sv_held_first(uint32_t t) { uint32_t st; return held_list(t, &st, 1u) ? st : 0u; }
+/* 0.3 Hauptseite auf Slicer-Spuren: Knobs mit eigener Bedeutung in View (wie die Fokuszeile in sv_poll). alt = unterer Reiter.
+ * 1 = Feld belegt (Name/Wert), 0 = Firmware-Parameter wie auf normalen Spuren. */
+int sv_sl_field(uint32_t t, uint32_t knob, uint32_t alt, char *name, char *val) {
+    volatile sv_t *v = SV;
+    uint32_t n = t < 8u ? sl_slices(SL->mode[t]) : 0u, j;
+    if (!n || v->magic != SV_MAGIC) return 0;
+    int held = steps_held();
+    name[0] = 0; val[0] = 0;
+    if (knob == 7u && !alt) {                             /* Start: Feinversatz der Vorlage, Slice-Pad gehalten = Schnitt */
+        sv_x_t *xh_ = sv_xget(0);
+        uint32_t ph_ = (xh_ && v->kmode[t] != 1u && xh_->hold[t] && xh_->hold[t] <= n) ? xh_->hold[t] : 0u;
+        if (!held && ph_) {
+            int32_t cm = sv_cut_ms(t, ph_ - 1u, n);
+            j = put_s(name, 0, "Cut "); name[put_u(name, j, ph_)] = 0;
+            j = 0; val[j++] = cm < 0 ? '-' : '+'; j = put_u(val, j, (uint32_t)(cm < 0 ? -cm : cm)); val[put_s(val, j, " ms")] = 0;
+        } else {
+            int32_t pv_ = wv_touched_param(10u), pc_ = pv_ == -32768 ? 0 : sl_fine(pv_) * 100 / 64;
+            name[put_s(name, 0, "Start")] = 0;
+            j = 0; val[j++] = pc_ < 0 ? '-' : '+'; j = put_u(val, j, (uint32_t)(pc_ < 0 ? -pc_ : pc_)); val[put_s(val, j, "%")] = 0;
+        }
+        return 1;
+    }
+    if (knob == 7u) {                                     /* End = Gate */
+        uint32_t gp = ((uint32_t)wv_touched_gate() * 100u + 0x3FFFu) / 0x7FFFu;
+        name[put_s(name, 0, "Gate")] = 0; val[pct_put(val, 0, gp)] = 0;
+        return 1;
+    }
+    if (knob == 10u && !alt) {                            /* Track Length → Slices bzw. Beat-Genauigkeit */
+        if (sv_beat_on(t)) { name[put_s(name, 0, "Sensitiv.")] = 0; j = put_u(val, 0, sv_beat_level(t)); val[put_s(val, j, "/16")] = 0; }
+        else { name[put_s(name, 0, "Slices")] = 0; val[put_u(val, 0, n)] = 0; }
+        return 1;
+    }
+    if (knob == 10u) {                                    /* Play Mode → Grid / Beat */
+        name[put_s(name, 0, "Mode")] = 0;
+        if (sv_beat_on(t)) { if (sv_beat_count(t)) { j = put_s(val, 0, "Beat "); val[put_u(val, j, sv_beat_count(t))] = 0; } else val[put_s(val, 0, "Beat ...")] = 0; }
+        else val[put_s(val, 0, "Grid")] = 0;
+        return 1;
+    }
+    if (knob == 14u && !alt) {                            /* Move → Versatz aller Slices (Beat: Nudge) */
+        int32_t o;
+        if (sv_beat_on(t)) { sv_x_t *xn = sv_xget(0); o = xn ? xn->nudge[t] : 0; name[put_s(name, 0, "Nudge")] = 0;
+            j = 0; val[j++] = o < 0 ? '-' : '+'; j = put_u(val, j, (uint32_t)(o < 0 ? -o : o)); }
+        else { o = sv_off(t); name[put_s(name, 0, "Offset")] = 0; j = 0; val[j++] = o < 0 ? '-' : '+'; j = put_u(val, j, wv_off_ms(t, n)); }
+        val[put_s(val, j, " ms")] = 0;
+        return 1;
+    }
+    if (knob == 14u) {                                    /* Micromove → Grid-Breite */
+        name[put_s(name, 0, "Grid")] = 0;
+        if (sv_beat_on(t)) val[put_s(val, 0, "Beat")] = 0;
+        else if (!sv_wid(t)) val[put_s(val, 0, "Fit")] = 0;
+        else { uint32_t bp = wv_bpm10(t, n); j = put_u(val, 0, bp / 10u); val[j++] = '.'; j = put_u(val, j, bp % 10u); val[put_s(val, j, " BPM")] = 0; }
+        return 1;
+    }
+    return 0;
+}
+/* 10.12.: Klangwert idx als Step-Lock in den gehaltenen Steps. tv/ptv = Spurwerte von idx und seinem Gruppenpartner. Erstes Drehen
+ * lockt (Partner bekommt den Spurwert), Zurueckdrehen rastet beim Spurwert ein und loest den Lock, wenn auch der Partner dort steht.
+ * delta 0 = lesen. Rueckgabe: Wert des ersten Steps (gelockt: Step, sonst Spur), −32768 = keiner gehalten; *lk = gelockt. */
+int32_t sv_held_lock(uint32_t t, uint32_t idx, int32_t delta, int32_t lo, int32_t hi, int32_t tv, int32_t ptv, int *lk) {
+    int g = lk_group(idx), pi = lk_partner(idx);
+    uint32_t st[16], n = held_list(t, st, 16u), gb = g >= 0 ? 1u << (3u + (uint32_t)g) : 0u;
+    int32_t first = -32768;
+    *lk = 0;
+    if (g < 0 || !n) return -32768;
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t b = lk_bits(st[k]);
+        int on = (b & gb) != 0u;
+        int32_t v = on ? step_get(st[k], idx) : tv;
+        if (delta) {
+            int32_t nv = v + delta;
+            nv = nv < lo ? lo : nv > hi ? hi : nv;
+            if (on && ((v < tv && nv >= tv) || (v > tv && nv <= tv))) nv = tv;   /* einrasten */
+            if (!on && pi >= 0) step_set(st[k], (uint32_t)pi, ptv);
+            step_set(st[k], idx, nv);
+            on = !(nv == tv && (pi < 0 || step_get(st[k], (uint32_t)pi) == ptv));
+            lk_set_bits(st[k], on ? (b | gb) : (b & ~gb));
+            v = nv;
+        }
+        if (first == -32768) { first = v; *lk = on; }
+    }
+    return first;
+}
+/* 10.12.: Length als Step-Lock (Bits 0…2 = Length + 1). trk = Spurwert 0…7 (7 = Next, nur Spur). Wie oben: Zurueckdrehen auf den
+ * Spurwert loest den Lock. Rueckgabe angezeigter Wert, −1 = keiner gehalten; *lk = gelockt. */
+int32_t sv_held_len(uint32_t t, int delta, uint32_t trk, int *lk) {
+    uint32_t st[16], n = held_list(t, st, 16u);
+    int32_t first = -1;
+    *lk = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t b = lk_bits(st[k]), l = b & 7u;
+        int32_t v = l ? (int32_t)l - 1 : (int32_t)trk;
+        if (delta) {
+            int32_t nv = v + (delta > 0 ? 1 : -1);
+            nv = nv < 0 ? 0 : nv > 7 ? 7 : nv;
+            if (l && ((v < (int32_t)trk && nv >= (int32_t)trk) || (v > (int32_t)trk && nv <= (int32_t)trk))) nv = (int32_t)trk;
+            if (nv != (int32_t)trk && nv > (int32_t)LK_MAXLEN) nv = (int32_t)LK_MAXLEN;
+            l = nv == (int32_t)trk ? 0u : (uint32_t)nv + 1u;
+            lk_set_bits(st[k], (b & ~7u) | l);
+            v = l ? (int32_t)l - 1 : (int32_t)trk;
+        }
+        if (first < 0) { first = v; *lk = l != 0u; }
+    }
+    return first;
+}
+/* 0.3: Granular – Klangknob aendert den Spurwert (fixed.c), nie die Steps. Die Vorlage bekommt vorher den Spurwert, die Firmware
+ * dreht wie gewohnt (Raster, Anzeige), das Ergebnis wird der neue Spurwert. */
+int gtv_is(uint32_t idx) __attribute__((weak));
+int gtv_has(uint32_t t, uint32_t idx, int32_t *x) __attribute__((weak));
+void gtv_set(uint32_t t, uint32_t idx, int32_t x) __attribute__((weak));
+void sl_tv_apply(uint32_t t, int *c);
+static int gtv_knob(uint32_t ed, uint32_t t, int idx, int delta) {
+    if (!gtv_is || !gtv_set || !gtv_has || idx < 0 || !gtv_is((uint32_t)idx)) return 0;
+    uint32_t dst = *(const volatile uint32_t *)(0x1FFF450Cu + 0x7Cu);
+    int32_t x;
+    if (gtv_has(t, (uint32_t)idx, &x)) step_set(dst, (uint32_t)idx, x);
+    uint32_t m = SEL_MASK, sel = *(volatile uint32_t *)(ed + 8u);
+    SEL_MASK = 0u;                                       /* sonst aendert die Firmware alle Steps der Spur relativ */
+    ((void (*)(uint32_t, int, int))0x0002D0D9u)(sel, idx, delta);
+    SEL_MASK = m;
+    int32_t y = wv_touched_param((uint32_t)idx);
+    if (y != -32768) gtv_set(t, (uint32_t)idx, y);
+    sl_tv_apply(t, 0);
+    SV->dirty = 1;                                       /* engines.cfg */
+    return 1;
+}
+int gp_held_tv(uint32_t t, uint32_t idx, int delta) __attribute__((weak));   /* grpage.c */
 void sv_chg_hook(uint32_t ed, int idx, int delta) {
     volatile sv_t *v = SV;
     volatile sl_t *s = SL;
     if (v->magic == SV_MAGIC && s->magic == SL_MAGIC && delta) {
         if (kb_active(ed)) {
             uint32_t t = cur_track();
+            if (t < 8u && SL_PLAIN(s->mode[t]) && !steps_held() && !*(volatile uint8_t *)(ed + 0x113u) && idx != 20 && idx != 21 &&
+                !(s->mode[t] == SL_FIXED && (idx == 9 || idx == 15))) {
+                /* 0.3 Hauptseite (Regel Nutzer 05.11.: in View gesetzte Steps nie ungefragt aendern): Knobs ohne gehaltenen Step
+                 * aendern auf normalen/Fixed-Spuren nur die Vorlage (neue Steps, Pads) – wie Slicer (034). Die Firmware ginge bei
+                 * gewaehlter Spur in den Mehrfach-Edit aller Steps. Ausnahmen: Move/Micromove (Spur verschieben), Sample/Folder auf
+                 * Fixed (Tausch auf allen Steps, fixed.c). */
+                uint32_t m = SEL_MASK, sel = *(volatile uint32_t *)(ed + 8u);
+                SEL_MASK = 0u;
+                ((void (*)(uint32_t, int, int))0x0002D0D9u)(sel, idx, delta);
+                SEL_MASK = m;
+                if (idx == 6) UI_REFRESH(*(volatile uint32_t *)(ed + 4u), 0u);
+                return;
+            }
             if (t < 8u && sl_is_granular(s->mode[t])) {   /* 039 */
                 int dir = delta > 0 ? 1 : -1;
                 gr_cfg_t *c = gr_cfg(t);
                 if (idx == 9) { next_sample(t, dir); return; }
+                if (steps_held() && gtv_is && gtv_is((uint32_t)idx)) {   /* 0.3: Klangwerte sind Spurwerte … */
+                    if (gp_held_tv) (void)gp_held_tv(t, (uint32_t)idx, delta);   /* 14.12. B15: … gehaltener Step → Lock im Step */
+                    return;
+                }
+                if (!steps_held() && !*(volatile uint8_t *)(ed + 0x113u) && gtv_knob(ed, t, idx, delta)) return;   /* 0.3: Spurwert */
                 if (!steps_held() && !*(volatile uint8_t *)(ed + 0x113u)) {
                     #define STEPU8(f, st_, hi) { int32_t x_ = (int32_t)c->f + dir * (st_); c->f = (uint8_t)(x_ < 0 ? 0 : x_ > (hi) ? (hi) : x_); v->dirty = 1; return; }
                     if (idx == 21) { int32_t x_ = c->scan + dir * 2; c->scan = (int8_t)(x_ < -100 ? -100 : x_ > 100 ? 100 : x_); v->dirty = 1; return; }
                     if (idx == 20) STEPU8(spray, 2, 100)
                     if (idx == 16) STEPU8(win, 2, 100)
                     if (idx == 17) STEPU8(pspray, 1, 24)
-                    if (idx == 19) STEPU8(ldepth, 2, 100)
-                    if (idx == 18) {
-                        uint32_t ui_ = v->ui;
-                        if (ui_ >= 0x1FFF0000u && ui_ < 0x20030000u && *(volatile uint8_t *)(ui_ + 0x18u)) { c->ltgt = (uint8_t)((c->ltgt + (dir > 0 ? 1u : 3u)) & 3u); v->dirty = 1; return; }
-                        STEPU8(lrate, 1, 31)
-                    }
+                    /* 0.3: idx 18/19 (frueher eigener Granular-LFO) wie Original – Modulation ueber die globalen LFOs */
                     uint32_t m = SEL_MASK, sel = *(volatile uint32_t *)(ed + 8u);
                     SEL_MASK = 0u;
                     ((void (*)(uint32_t, int, int))0x0002D0D9u)(sel, idx, delta);
@@ -1366,6 +1700,13 @@ void sv_chg_hook(uint32_t ed, int idx, int delta) {
                     return;
                 }
             }
+        } else if (!steps_held() && gtv_is && gtv_is((uint32_t)idx) && (SEL_MASK & 0xFFu) && !((SEL_MASK & 0xFFu) & ((SEL_MASK & 0xFFu) - 1u)) &&
+                   sl_is_granular(s->mode[cur_track()]) && gtv_knob(ed, cur_track(), idx, delta)) {
+            return;                                       /* 0.3: ausserhalb von View, genau eine Granular-Spur gewaehlt → Spurwert */
+        } else if (steps_held() && gtv_is && gtv_is((uint32_t)idx) && (held_tracks() & ~granular_mask()) == 0u && held_tracks()) {
+            /* 0.3: gehaltene Steps nur auf Granular-Spuren: Klangwerte gehoeren der Spur … 14.12. B15: … ausser als Step-Lock */
+            if (gp_held_tv) for (uint32_t t_ = 0; t_ < 8u; t_++) if ((held_tracks() >> t_) & 1u) (void)gp_held_tv(t_, (uint32_t)idx, delta);
+            return;
         } else if (idx == 10 || idx == 9) {               /* 13.11.: ausserhalb von View auf Slicer-Spuren */
             if (out_view_chg(ed, idx, delta > 0 ? 1 : -1)) return;
         }
@@ -1390,17 +1731,31 @@ static void note_knob(uint32_t ui, uint32_t knob) {
 
 /* UI-vtable 0xA0158 [2] (Wort 0xA0160, Original Ui_onKnobTurn 0x2A71C): Track Length (Knob 10, Fokus oben) ist kein
  * Step-Parameter, sondern eine Funktion → hier abfangen. Fokus wie im Original ueber FUN_0001ff7c, nicht ueber Shift. */
+int nm_knob(uint32_t ui, uint32_t knob, int delta) __attribute__((weak));   /* 053 */
 __attribute__((used, section(".text.entry_svknob")))
+int lfo_page_knob(uint32_t knob, int delta) __attribute__((weak));   /* 055: LFO-Seite (lfo.c) */
+int lfo_page_touch(uint32_t knob, int ev) __attribute__((weak));
+int lfo_knob(uint32_t ui, uint32_t knob, int delta) __attribute__((weak));
+int sv_alt_focus(void) { return alt_focus(); }                /* 055: fuer lfo.c */
 void sv_knob_hook(uint32_t ui, uint32_t knob, int delta) {
     volatile sv_t *v = SV;
     volatile sl_t *s = SL;
+    { sv_x_t *xk = sv_xget(0); if (xk) xk->knob_t = NOW(); }   /* 14.12.: Lesekopf drosseln (wave.c play_tick) */
+    if (nm_knob && nm_knob(ui, knob, delta)) return;         /* 053: Norns Mode */
+    if (lfo_page_knob && lfo_page_knob(knob, delta)) return; /* 055: LFO-Seite offen: alle 15 Knobs gehören ihr */
     if (tt_turn(ui, knob, delta)) return;                    /* 045: Menue offen → Tempo-Knob, Menue bleibt offen */
+    if (wv_ds_knob(knob, delta)) return;                     /* 052: DS-Seite: alle 15 Knobs gehören ihr */
+    if (v->magic == SV_MAGIC) v->ui = ui;                    /* 0.3: Shift-Abfrage der Granular-Seite (sonst erst in note_knob) */
+    if (gp_knob && gp_knob(knob, delta)) return;             /* 0.3: Granular-Seite */
+    int mpf = mp_knob ? mp_knob(knob, delta) : 0;            /* 0.3: Hauptseite: Fokus merken; 1 = Master/Tempo/Random/Track Length */
+    if (lfo_knob && lfo_knob(ui, knob, delta)) return;       /* 055: Shift + Drehen = LFO-Tiefe der aktuellen Spur */
     note_knob(ui, knob);
+    if (mpf) v->fw_until = NOW() + FW_MS;                    /* 0.3: Hauptseite weicht der Firmware-Anzeige (nach note_knob, das fw_until beendet) */
     uint32_t t = sv_page_track();
-    if (knob == 9u && delta && t < 8u && !steps_held() && sl_is_granular(s->mode[t])) {    /* 044: Random-Knob auf Granular: Speed / Rate */
+    if (knob == 9u && delta && t < 8u && !steps_held() && sl_is_granular(s->mode[t])) {    /* 044: Random-Knob auf Granular: Speed / Density */
         int d9 = delta > 0 ? 1 : -1;
         gr_cfg_t *c9 = gr_cfg(t);
-        if (alt_focus()) { int32_t y = (int32_t)c9->rate + d9 * 2; c9->rate = (uint8_t)(y < 10 ? 10 : y > 100 ? 100 : y); }
+        if (alt_focus()) { int32_t y = (int32_t)c9->dens + d9; c9->dens = (uint8_t)(y < 0 ? 0 : y > 100 ? 100 : y); }   /* 10.12.: Density 0…100 */
         else { int32_t y = (int32_t)c9->speed + d9 * (c9->speed <= 20u ? 1 : 5); c9->speed = (uint8_t)(y < 5 ? 5 : y > 200 ? 200 : y); }
         v->dirty = 1;
         return;
@@ -1455,9 +1810,15 @@ void sv_knob_hook(uint32_t ui, uint32_t knob, int delta) {
 }
 
 /* UI-vtable [3] (Wort 0xA0164, Original Ui_onKnobTouch 0x2A74C): Beruehren zeigt schon den Fokus */
+int nm_touch(uint32_t ui, uint32_t knob, int ev) __attribute__((weak));   /* 053 */
 __attribute__((used, section(".text.entry_svtouch")))
 void sv_touch_hook(uint32_t ui, uint32_t knob, int ev) {
+    if (nm_touch && nm_touch(ui, knob, ev)) return;          /* 053: Norns Mode */
+    if (lfo_page_touch && lfo_page_touch(knob, ev)) return;  /* 055: LFO-Seite: Berühren = Fokus */
     if (tt_touch(ui, knob, ev)) return;                      /* 045: Tap Tempo im Menue */
+    if (wv_ds_touch(knob, ev)) return;                       /* 052: DS-Seite: Berühren = Fokus, keine Firmware-Seite */
+    if (gp_touch && gp_touch(knob, ev)) return;              /* 0.3: Granular-Seite */
+    if (mp_touch) mp_touch(knob, ev);                        /* 0.3: Hauptseite: nur Fokus merken */
     if (ev == 0) note_knob(ui, knob);
     ((void (*)(uint32_t, uint32_t, int))0x0002A74Du)(ui, knob, ev);
 }
@@ -1495,7 +1856,7 @@ void sv_led_hook(uint32_t kb, uint32_t row, uint32_t col, int note, uint32_t pg)
         uint32_t tg = cur_track();
         if (tg < 8u && sl_is_granular(s->mode[tg])) {
             /* 044: Drone in eigener Farbe (Violett): blass = aus, kraeftig = an */
-            static const uint8_t DRONE_LED[2][6] = { { 28, 4, 44, 28, 4, 44 }, { 200, 30, 255, 200, 30, 255 } };
+            static const uint8_t DRONE_LED[2][6] = { { 10, 6, 44, 10, 6, 44 }, { 70, 40, 255, 70, 40, 255 } };   /* 09.12.: Indigo */
             uint32_t cc = col == 2u ? (uint32_t)(uintptr_t)&DRONE_LED[gr_cfg(tg)->drone ? 1 : 0][((pg & 0xFFu) ^ 1u) * 3u] : COL_OFF;
             uint32_t leds = *(volatile uint32_t *)(kb + 0xCu);
             const uint32_t *lvt = (const uint32_t *)(uintptr_t)*(volatile uint32_t *)leds;

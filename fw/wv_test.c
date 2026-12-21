@@ -102,7 +102,7 @@ int main(void) {
             w->mode = m; w->v10 = (int32_t)(k << 6); w->v11 = 0x7FFF; w->frames = 88200;
             wv_layout(w);
             uint32_t kk = k % n;
-            uint32_t ex0 = (kk * 0x7FFFu / n) * WV_W / 0x7FFFu;
+            uint32_t ex0 = ((kk * 0x7FFFu / n) * WV_W + 0x3FFFu) / 0x7FFFu;   /* 12.12.: wv_x rundet (Klammer genau auf der Grenze) */
             if (w->nsl != n || w->kidx != kk || w->hl0 != ex0 || w->hl1 < w->hl0 || w->mk > WV_W) ok = 0;
             w->v11 = 0;
             wv_layout(w);
@@ -111,13 +111,13 @@ int main(void) {
         CHECK(ok, "Layout Slicer %u: Slice-Index zyklisch, Grenzen, Gate 0", n);
     }
     w->mode = 4; w->v10 = 2 << 6; w->v11 = 0x5FFF; wv_layout(w);
-    CHECK(w->hl0 == 37 && w->hl1 == 55 && w->mk == 52, "Slice 3/16 Gate 75%%: %u..%u Marke %u", w->hl0, w->hl1, w->mk);
+    CHECK(w->hl0 == 38 && w->hl1 == 56 && w->mk == 52, "Slice 3/16 Gate 75%%: %u..%u Marke %u", w->hl0, w->hl1, w->mk);
     /* 5. Granular: Position, Fenster, Spray */
     w->mode = SL_GRAN; w->frames = 88200; w->v10 = (int32_t)(0.4 * 0x7FFF); w->v11 = 0x7FFF; w->v13 = 0; w->v14 = 0;
     wv_layout(w);
-    CHECK(w->mk == 121 && w->hl0 == 121 && w->hl1 == 121 + 152 && w->sp0 == 0xFFFF, "Granular 40 %%, 1000 ms: Fenster %u..%u", w->hl0, w->hl1);
+    CHECK(w->mk == 122 && w->hl0 == 122 && w->hl1 == 122 + 152 && w->sp0 == 0xFFFF, "Granular 40 %%, 1000 ms: Fenster %u..%u", w->hl0, w->hl1);
     w->track = 0; gr_cfg(0)->spray = 100; wv_layout(w);
-    CHECK(w->sp0 == 121 - 76 && w->sp1 == WV_W - 1u, "Spray 500 ms: %u..%u", w->sp0, w->sp1);
+    CHECK(w->sp0 == 122 - 76 && w->sp1 == WV_W - 1u, "Spray 500 ms: %u..%u", w->sp0, w->sp1);
     w->v10 = 0x7FFF; gr_cfg(0)->spray = 0; wv_layout(w);
     CHECK(w->hl1 <= WV_W - 1u && w->mk <= WV_W, "Granular am Ende: Fenster geklemmt");
     CHECK(wv_f2u(0x472C4400u) == 44100u && wv_f2u(0x46FA0000u) == 32000u && wv_f2u(0) == 0 && wv_f2u(0xC0000000u) == 0, "float → int (Rate)");

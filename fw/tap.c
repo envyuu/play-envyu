@@ -148,8 +148,12 @@ static void show(uint32_t scr) {
 
 /* Menue vt+0x0C (Wort 0xA97EC): Original zeichnet die Seite, danach Tempo rechts in die Kopfzeile */
 __attribute__((used, section(".text.entry_ttdraw")))
+void lfo_page_sync(uint32_t scr) __attribute__((weak));   /* 055 */
+void mt_sync(uint32_t scr) __attribute__((weak));         /* 0.3 F10: Reiter im Hauptmenue (mtab.c) */
 void tt_menu_draw(uint32_t scr) {
     orig_draw(scr);
+    if (lfo_page_sync) lfo_page_sync(scr);                 /* 055: LFO-Seite verdeckt die leere Liste */
+    if (mt_sync) mt_sync(scr);                             /* 0.3 F10 */
     if (TT->magic != TT_MAGIC || !TT->seq) return;
     show(scr);
 }
@@ -244,3 +248,8 @@ void tt_poll(void) {
     if (s->armed && MILLIS() - s->t_show > TAP_MS) s->armed = 0;
     if (s->armed != s->shown_armed || rd_bpm_x10(s->seq) != s->shown_x10) show(scr);
 }
+
+#ifndef HOST_TEST
+/* 055: Tempo × 10 fuer LFO-Sync (lfo.c); 0 = unbekannt */
+uint32_t lfo_bpm_x10(void) { volatile tt_t *s = TT; return (s->magic == TT_MAGIC && s->seq) ? rd_bpm_x10(s->seq) : 0u; }
+#endif

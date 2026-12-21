@@ -32,7 +32,7 @@ typedef struct {
     uint32_t vt[10];                        /* 0C8 dessen vtable */
     char     t0[24], t1[24], i0[24], i1[24];/* 0F0 Texte */
     int8_t   mn[WV_W], mx[WV_W];            /* 150 Min/Max je Spalte (>>8) */
-} wv_t;                                     /* 0x3B0 */
+} wv_t;                                     /* 0x3B0 – direkt dahinter lr_t (0x1FFF9EB0)! 052: DS-Seite-Zustand in ds_play_t */
 _Static_assert(sizeof(wv_t) == 0x3B0, "wv_t");
 _Static_assert(sizeof(wv_t) <= 0x500, "RAM 0x1FFF9B00-0x1FFF9FFF");
 
@@ -57,5 +57,13 @@ int      wv_sample_data(uint32_t t, uint32_t *data, uint32_t *frames, uint32_t *
 uint32_t wv_off_ms(uint32_t t, uint32_t n);        /* 030: Betrag des Raster-Versatzes in ms */
 int      wv_sample_classes(uint8_t *cls);          /* 029: cls[255] 0 leer, 1 Sample, 2 Live Recordings; Rueckgabe 1 = Aufnahmen da */
 int32_t  wv_track_sample(uint32_t t);              /* 029: Sample des ersten Steps der Spur */
+/* 052: DS-Seite in View (normale Spur, Sample = DS-WAV). wv_ds: anzeigen; wv_ds_knob/_touch: 1 = Knob gehört der Seite */
+void     wv_ds(uint32_t t);
+int      wv_ds_on(void);
+int      wv_ds_sample(uint32_t t, uint32_t *data, uint32_t *frames);   /* gehaltener Step, sonst Spur */
+int      wv_ds_knob(uint32_t knob, int delta);
+int      wv_ds_touch(uint32_t knob, int ev);
+int      wv_ds_enc(int delta, int shift);                  /* Encoder: Mutate / Undo */
+int      wv_ds_button(uint32_t btn, uint32_t ev, uint32_t shift); /* Shift + Taste 0 / 3 */
 void     wv_view_hook(void *view, void *names, void *vals, void *prog, void *max, void *flags, void *styles);
 #endif

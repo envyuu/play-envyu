@@ -178,6 +178,7 @@ typedef struct {
 #define ST ((volatile state_t *)STATE_BASE)
 #ifndef HOST_TEST
 _Static_assert(sizeof(state_t) <= 0x1400u, "state_t passt nicht vor die Namenspuffer (0x1FFFB400)");
+_Static_assert(sizeof(state_t) <= 0xFA0u, "053: state_t reicht in nm_t (0x1FFFAFA0, nm.c)");
 #endif
 
 static void ensure_init(void) {

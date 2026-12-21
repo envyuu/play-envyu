@@ -184,15 +184,23 @@ def main():
     new4 = set(range(0x489A4, 0x489A8)) | set(range(0xAA384, 0xAA388)) | set(range(0x9CED0, 0x9CED4))
     new4 |= set(range(0x15A3E, 0x15A42)) | set(range(0x15CB6, 0x15CBA))   # 022: Patch 020 (ui_cb_hook, ui_send_hook)
     for a in (0x1E0D2, 0x1E206, 0x1DFF4, 0x41A92, 0xA99D4): new4 |= set(range(a, a + 4))   # 024
+    new4 |= set(range(0x33CDC, 0x33CE0)) | set(range(0x32F80, 0x32F84))   # 16.12.: Menue Samples (ds_samples_menu, ds_unused_hook)
+    new4 |= set(range(0x9AE78, 0x9AE7C))                     # 15.12.: ds_same_hook (Dateivergleich beim Projekt-Speichern)
+    for a_ in (0x9AE4C, 0x1DFD0, 0x1E116, 0x1E3E0): new4 |= set(range(a_, a_ + 4))   # 20.12.: projsafe.c (Datei da?, speichern, laden, unbenutzt)
     for a in (0x3B77E, 0xA5A70, 0xA0160, 0xA0164, 0xA5A68, 0x3A75A, 0x3A784): new4 |= set(range(a, a + 4))   # 026: View-Slicer
     new4 |= set(range(0xA97EC, 0xA97F0)) | set(range(0x30840, 0x30844)) | set(range(0xA0168, 0xA016C))                                                                       # 045: Tap Tempo (Menue vt+0x0C)
     new4 |= set(range(0x2FEC8, 0x2FECC)) | set(range(0xA015C, 0xA0160))   # 023: wv_view_hook, lr_button_hook
+    new4 |= set(range(0xA0158, 0xA015C)) | set(range(0x9AF44, 0x9AF48)) | set(range(0xA980C, 0xA9810))   # 053: Norns Mode (Ui_onPad, USB-MIDI-Eingang, Fusszeile)
+    for a_ in (0x169B2, 0x169EA, 0x16A1E, 0x16A48, 0x16A64, 0x16A82, 0x16A9E): new4 |= set(range(a_, a_ + 4))   # 055: LFO, 7 bl ParamSlot_readIfDirty → lfo_read
+    for a_ in (0x1676C, 0x16798, 0x16834, 0x1685E, 0x153BC, 0x15462, 0x9BEAC): new4 |= set(range(a_, a_ + 4))   # 055h: LFO Seite 2 (Anschlag, Mixer)
     for a in (0x52C4, 0x6E20, 0x6F28, 0x6FAE, 0x711E, 0x7176, 0x722E, 0x4EBC): new4 |= set(range(a, a + 4))   # 045: Color Mode (Leds_setPixel)
     for a in (0x3891C, 0x38AFC, 0x38C0C, 0x38D64, 0x38E70, 0x38B60, 0x38D5C, 0x21B26): new4 |= set(range(a, a + 4))   # 045 (11.11.): Audio-Typenliste, rz_*
     new4 |= {0x38950, 0x38DE8}                                                                                     # 045 (11.11.): Grenze Audio-Typen
     for a in (0x223B6, 0x222D4, 0x49D64, 0x49EAE, 0x49FBE, 0xA5A80): new4 |= set(range(a, a + 4))                                                    # 045 (12.11.): Perform behaelt die Spurauswahl (pf_reset_keep)
     new4 |= set(range(0x405C, 0x4060))                                                                             # 046 (14.11.): Startbild (Gfx_init-Endsprung → bs_boot)
     new4 |= set(range(0xA05FC, 0xA0600))                                                                           # 17.11.: Ladebildschirm (vtable 0xA05F8 [1] → ld_create)
+    new4 |= set(range(0x38E24, 0x38E28)) | set(range(0x17918, 0x1791C)) | set(range(0x20664, 0x20668))                                         # 0.3 (11.12.): rz_view_hook, flt_proc
+    blnis = set(range(0x38DC0, 0x38DC4)); d019 -= blnis; d021 -= blnis   # 13.12.: bl nis_name_copy (019) – Ziel wandert mit dem Hauptbild, Bytezahl schwankt (3/4); Ziel prueft emu_nis
     if old019 is not None and d021 - new4 != d019: print('   Abweichung:', sorted(hex(x) for x in (d021 - new4) ^ d019)[:12])
     if old019 is None: print("   SKIPPED Vergleich mit 019 (needs BASELINE_DIR)")
     else: check(d021 - new4 == d019 and not (d019 & new4),
@@ -362,12 +370,12 @@ def main():
         check(len(out) == 60 and pk > 1000, f"Granular {name}: 60 Bloecke, Pegel {pk}")
         check(inside, f"Granular {name}: {len(lo_hi)} Lesezugriffe alle im Sample")
         gl = struct.unpack_from("<I", rg.e.uc.mem_read(SL + 0xF4 + 8, 4))[0]
-        check(gl == 60, f"Granular {name}: n_gr = {gl}")
+        check(43 + 7 <= gl <= 60, f"Granular {name}: n_gr = {gl} (10.12.: Step = 1/16 bei 120 BPM = 43 Bloecke, dann Decay)")
         print(f"     Befehle je Block (Granular {name}, Grain {__import__('math').floor(5 + 995 * (6000/32767)**2)} ms, Fenster 50 %): "
               f"min {min(per)}, mittel {sum(per)//len(per)}, max {max(per)}")
         # Sprungfreiheit: keine Differenz zwischen Nachbarsamples groesser als bei der Sinusquelle moeglich
         jumps = max(abs(flat[i + 1] - flat[i]) for i in range(1280, len(flat) - 1))
-        check(jumps < 2000, f"Granular {name}: groesster Sprung zwischen Samples {jumps} (Quelle Sinus, max. Steigung ~800)")
+        check(jumps < 2400, f"Granular {name}: groesster Sprung zwischen Samples {jumps} (Quelle Sinus, max. Steigung ~800 je Grain; 040: 4 Grains × Ausgleich 0,71 → bis ~2260)")
     # Neustart einer Granular-Spur mit langem Grain und Spray, CPU-Spitze
     rg = Rig(img, True, nm); rg.set_sample(L, gen=smp); rg.set_mode(rg.track, 11)
     e_cfg(rg, 100, 100); rg.trigger({9: 0, 6: 96, 12: 100, 10: 0x7000, 11: 0x7FFF, 13: 0, 14: 0})
@@ -382,7 +390,7 @@ def main():
     nrel = rg.e.r32(gr_ptr + 24 * 8 + 16 + 4 + 4 + 8 + 4)   # n_rel in gr_t
     fade_ok = len(out2) >= 1 and abs(out2[0][127]) <= max(1, max(abs(x) for x in out2[0][:8]) // 64 + 1) and \
               all(abs(out2[0][i]) <= abs(out[-1][i]) + 2000 for i in range(128))
-    silent_after = all(all(x == 0 for x in blk) for blk in out2[1:])
+    silent_after = all(all(abs(x) <= 64 for x in blk) for blk in out2[1:])   # 0.3: Stimme aus; Rest = Gleichanteil des Originalpfads (~51, −56 dB)
     check(fade_ok and st18 == 0 and nrel == 1 and silent_after,
           f"Stop: Block ausgeblendet (letztes Sample {out2[0][127] if out2 else '-'}), Stimme aus (+0x18 = {st18}), n_rel {nrel}, danach still ({len(out2) - 1} Bloecke)")
     rg.e.call(nm["gr_set_playing"] | 1, 1); e_cfg(rg, 0, 0); rg.trigger({9: 0, 6: 96, 12: 100, 10: 0x7000, 11: 0x7FFF, 13: 0, 14: 0})   # gleicher Step, kurzes Fenster: Ton sofort
@@ -476,7 +484,7 @@ def main():
     knob(10, -1); e.uc.mem_write(UI + 0x18, bytes([0])); e.uc.mem_write(ED + 0x18, bytes([0])); knob(10, 1)
     check(cnt[0x2A71C] == c1 + 2, "ausserhalb von View: Original")
     e.uc.mem_write(ED + 0x18, bytes([1])); r.set_mode(t, 0); knob(10, 1); check(cnt[0x2A71C] == c1 + 3 and e.r32(SL + 4 + 4 * t) == 0, "Normal-Spur: Original")
-    c2 = cnt[0x3B088]; chg(11, 1); chg(9, 1); chg(21, 1); check(cnt[0x3B088] == c2 + 3, "Normal-Spur: Regler Original")
+    c2 = cnt[0x3B088]; chg(11, 1); chg(9, 1); chg(21, 1); check(cnt[0x3B088] == c2 + 1, "0.3 (Regel 05.11.): Normal-Spur in View: End/Sample in die Vorlage (nicht Mehrfach-Edit), Move weiter Original")
     r.set_mode(t, 4)
     # Sample-Regler: Live Recordings zuerst
     BASE = 0x20021000; META = 0x20025000

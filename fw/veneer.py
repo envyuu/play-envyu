@@ -5,7 +5,9 @@ usage: veneer.py fx.bin SN_VENEERS SN_HDR firmware.bin site=hex ...   → schrei
 
 Jede Patchstelle, die in den angehaengten Code springt (bl, b.w) oder auf eine Funktion dort zeigt (vtable-Wort, ungerade),
 bekommt eine Weiche (24 Byte) im reservierten Bereich SN_VENEERS:
-    ldr.w ip, [pc, #16] ; ldr.w ip, [ip] ; cmp.w ip, #0xA5A5A5A5 ; beq.w ORIGINAL ; b.w UNSER_CODE ; .word 0x1FFF9A38
+    ldr.w ip, [pc, #16] ; ldr.w ip, [ip] ; cmp.w ip, #0x5A5A5A5A ; bne.w ORIGINAL ; b.w UNSER_CODE ; .word 0x1FFF9A38
+052 (24.11.): nur der Wert SN_GOOD führt in unseren Code. Vorher galt „alles außer BAD = unser Code“ – vor sn_guard (Interrupts
+während des Starts) sprang die Play so in den noch leeren ext-Bereich und hing (Gerät, 2×).
 ORIGINAL = Ziel an derselben Stelle im Original-Image. Datenzeiger (gerade), RAM-Zeiger und Bytewerte bleiben unveraendert.
 Danach: Kopf {Magic, Laenge, CRC-32 (Feld als 0), Anzahl Weichen} eintragen.
 """
@@ -13,8 +15,9 @@ import struct, sys, zlib
 
 BASE = 0xB069C
 FLAG = 0x1FFF9A38
-NVEN, VSZ = 52, 24                                 # 17.11.: wie SN_NVEN in guard.c
-SKIP = {0xAE80C}                                   # init_array → sn_guard direkt (keine Weiche)
+NVEN, VSZ = 64, 24                                 # 11.12.: 64, wie SN_NVEN in guard.c
+SKIP = {0xAE80C, 0xBD70, 0x13810}   # 054: usb_init → usbinit_boot direkt (prüft selbst, läuft vor sn_guard)                           # init_array → sn_guard, 052: Hauptschleife → loop_boot direkt (keine Weiche)
+EXT_LO, EXT_HI = 0xC3000, 0x100000                 # 052: ext-Bereich ist ebenfalls unser Code
 
 
 def dec_bl(h1, h2):
@@ -40,12 +43,12 @@ def enc_b(src, dst, art):
     return struct.pack("<HH", h1, h2)
 
 
-def enc_beq(src, dst):
-    """beq.w (T3, ±1 MB)"""
+def enc_beq(src, dst, cond=0):
+    """beq.w / bne.w (T3, ±1 MB); cond 0 = EQ, 1 = NE"""
     off = dst - (src + 4)
     assert -(1 << 20) <= off < (1 << 20) and not off & 1, (hex(src), hex(dst))
     S = (off >> 20) & 1; J2 = (off >> 19) & 1; J1 = (off >> 18) & 1
-    h1 = 0xF000 | (S << 10) | (0 << 6) | ((off >> 12) & 0x3F)       # cond 0 = EQ
+    h1 = 0xF000 | (S << 10) | (cond << 6) | ((off >> 12) & 0x3F)
     h2 = 0x8000 | (J1 << 13) | (J2 << 11) | ((off >> 1) & 0x7FF)
     return struct.pack("<HH", h1, h2)
 
@@ -82,8 +85,8 @@ def stub(site, fw):
 def veneer(v, orig, real):
     code = bytes.fromhex("dff810c0")                 # ldr.w ip, [pc, #16]
     code += bytes.fromhex("dcf800c0")                # ldr.w ip, [ip]
-    code += bytes.fromhex("bcf1a53f")                # cmp.w ip, #0xA5A5A5A5
-    code += enc_beq(v + 12, orig)
+    code += bytes.fromhex("bcf15a3f")                # cmp.w ip, #0x5A5A5A5A (SN_GOOD)
+    code += enc_beq(v + 12, orig, cond=1)             # bne.w ORIGINAL
     code += enc_b(v + 16, real, "bw")
     code += struct.pack("<I", FLAG)
     assert len(code) == VSZ
@@ -101,7 +104,7 @@ def main():
         if site not in SKIP and len(b) == 4:
             h1, h2 = struct.unpack("<HH", b)
             d = dec_bl(h1, h2)
-            if d and BASE <= site + 4 + d[1] < end:
+            if d and (BASE <= site + 4 + d[1] < end or EXT_LO <= site + 4 + d[1] < EXT_HI):
                 o1, o2 = struct.unpack_from("<HH", fw, site); od = dec_bl(o1, o2)
                 if od and od[0] == d[0]: key = (site + 4 + d[1], site + 4 + od[1])
                 else:                                   # Hook ersetzt Original-Befehle (kein Aufruf): Stub fuehrt sie aus
@@ -110,7 +113,7 @@ def main():
                 new = ("b", d[0], key)
             else:
                 w = struct.unpack("<I", b)[0]
-                if w & 1 and BASE <= w < end:
+                if w & 1 and (BASE <= w < end or EXT_LO <= w < EXT_HI):
                     ow = struct.unpack_from("<I", fw, site)[0]
                     assert ow & 1 and ow < BASE, f"{site:#x}: Original {ow:#x} ist kein Funktionszeiger"
                     new = ("p", None, (w & ~1, ow & ~1))
@@ -147,7 +150,7 @@ def follow(img, addr):
     a = addr & ~1
     try: head = bytes(img[a + i] for i in range(12))
     except (KeyError, IndexError): return addr
-    if head != bytes.fromhex("dff810c0dcf800c0bcf1a53f"): return addr
+    if head not in (bytes.fromhex("dff810c0dcf800c0bcf15a3f"), bytes.fromhex("dff810c0dcf800c0bcf1a53f")): return addr   # 052: GOOD-Weiche (neu), BAD-Weiche (alt)
     h1, h2 = (img[a + 16] | img[a + 17] << 8), (img[a + 18] | img[a + 19] << 8)
     d = dec_bl(h1, h2)
     return (a + 20 + d[1]) | (addr & 1) if d else addr

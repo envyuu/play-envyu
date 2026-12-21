@@ -24,6 +24,7 @@ python3 -I analyse_mt.py --selbsttest | tail -1
 echo "== 5. Bauen + PPF-Pruefung"
 ./build.sh | tail -3
 cmp desc.bin desc_fw.bin && echo "   desc.bin (Host) == Deskriptor im gebauten Binary"
+python3 -I check_variants.py > /dev/null   # erzeugt desc_st_fw.bin fuer emu_isr (Abschnitt 6)
 echo "== 6./7. Maschinencode im Emulator (echter usbotg_isr, audio_callback, Mixer 0x15884 + Hooks)"
 PY=${UNICORN_PY:-python3}
 if $PY -c "import unicorn" 2>/dev/null; then
@@ -32,6 +33,8 @@ if $PY -c "import unicorn" 2>/dev/null; then
   if [ -f "$B/012_usb_audio/PolyendPlay_v1.6.0_usbaudio_ENTWURF.ppf" ]; then $PY emu_mt.py PolyendPlay_v1.6.0_mod.ppf "$B/012_usb_audio/PolyendPlay_v1.6.0_usbaudio_ENTWURF.ppf" | tail -1
   else echo "   SKIPPED emu_mt.py (A/B test, needs BASELINE_DIR)"; fi
   $PY emu_menu.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+  $PY emu_mtab.py PolyendPlay_v1.6.0_mod.ppf | tail -1   # 0.3 F10: Reiter im Hauptmenue
+  $PY emu_cpu.py PolyendPlay_v1.6.0_mod.ppf ../stock/firmware.bin | tail -1   # 0.3 F22: CPU-Anzeige
 else echo "   uebersprungen (unicorn fehlt: python3 -m venv v && v/bin/pip install unicorn; UNICORN_PY=v/bin/python)"; fi
 echo "== 8. Arp (Patch 014, 32 Bit, ASan/UBSan)"
 echo "   → test32.sh (Abschnitt 8)"
@@ -43,7 +46,8 @@ gcc -O1 -DHOST_TEST -DNO_ARP -fsanitize=address,undefined -o fuzz_test fx.c fuzz
 echo "== 9b. Spurauswahl der FX-Suite (Drums + Synth, Szenarien + Zufallstest; ASan/UBSan)"
 gcc -O1 -g -DHOST_TEST -DNO_ARP -fsanitize=address,undefined -fno-sanitize-recover=all -o fxsel_test fx.c fxsel_test.c && ./fxsel_test | tail -1
 echo "== 10. USB-Upload inkl. GET (Szenarien + Zufallstest; ASan/UBSan)"
-gcc $SAN -DNO_UM -o up_test usbup.c up_test.c 2>/dev/null && ./up_test | tail -1
+gcc $SAN -DNO_UM -o up_test usbup.c up_test.c 2>/dev/null || { echo "FEHLER: up_test baut nicht"; exit 1; }   # 10.12.: vorher still uebersprungen
+./up_test | tail -1
 echo "== 11. Menue USB Audio / Config-Datei / Neuanmeldung / Classic-Creative (32 Bit, ASan/UBSan, 5 Startwerte)"
 echo "   → test32.sh (Abschnitt 11)"
 echo "== 12. Varianten-Deskriptoren (Stereo, Off) gegen UAC-Pruefung"
@@ -109,6 +113,41 @@ echo "== 30. Tap Tempo im Menue (Patch 045): echte Hooks, echter Tempo-Setter 0x
 $PY emu_tap.py PolyendPlay_v1.6.0_mod.ppf | tail -1
 echo "== 29. Kaltstart (Patch 043): Start mit beliebigem RAM-Inhalt"
 $PY emu_kaltstart.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 35. Norns Mode (053, aus 048): Mod play (Lua) + emu_norns (echte Hooks ueber Weichen, Ende-zu-Ende)"
+PD=$(mktemp); if command -v luajit >/dev/null; then PLAY_DUMP=$PD luajit norns/test_play_mod.lua | tail -1; fi
+PLAY_DUMP=$PD $PY emu_norns.py PolyendPlay_v1.6.0_mod.ppf ../stock/firmware.bin | tail -1; rm -f $PD
+echo "== 36. Kaltstart USB (054): bl usb_init 0x13810 vor sn_guard, beliebiger RAM"
+$PY emu_coldusb.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 37. LFO (055): echter Spurknoten, Hook lfo_read, cfg, Formen, Rate/Sync, Restart, Grenzfaelle"
+$PY emu_lfo.py PolyendPlay_v1.6.0_mod.ppf ../stock/firmware.bin | tail -1
+echo "== 38. LFO-Seite (055): Menue, Widget, live, Knobs, Kaltstart; Bilder screens/08_lfo_page_*.png"
+$PY emu_lfopage.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 39. DS-Ansicht (052/055k): Seite, LFO-Punkt, Spur nach Kaltstart"
+if [ -d ../050_drumsynth/kit ]; then $PY emu_dsview.py PolyendPlay_v1.6.0_mod.ppf | tail -1; else echo "   uebersprungen (DS-Kit nur im privaten Baum)"; fi
+echo "== 40. Fixed (056): Menue mit Anzahl, Auswahl, neue Steps, Tausch, Randomize, Wiedergabe, Pattern-Wechsel"
+$PY emu_fixed.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 41. Granular-Schleife (0.3): Ende → Anfang nahtlos (echter gr_render)"
+$PY emu_grloop.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 42. Granular-Spurwerte (0.3): Steps tragen nur Position/Note, Filter usw. gelten fuer die Spur (echter Trigger-Pfad)"
+$PY emu_grtv.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 43. Granular-Seite (0.3): View → gp_view/gp_draw, Knobs, Encoder, Shift (LFO), Rechenzeit; Bilder screens/3x_grpage_*.png"
+if [ -f klick_mess.py ]; then $PY emu_grpage.py PolyendPlay_v1.6.0_mod.ppf | tail -1; else echo "   (braucht klick_mess.py, nur privat)"; fi
+if [ -f klick_mess.py ]; then $PY emu_granular.py PolyendPlay_v1.6.0_mod.ppf | tail -1; else echo "   (braucht klick_mess.py, nur privat)"; fi   # 10.12.: Granular-Klang (Decay, Density, Jitter) wieder in der Suite
+if [ -f klick_mess.py ]; then $PY emu_grklick.py PolyendPlay_v1.6.0_mod.ppf | tail -1; else echo "   (braucht klick_mess.py, nur privat)"; fi   # 10.12.: kein Knackser am Granular-Step
+echo "== 44. Hauptseite (0.3): View auf Normal/Slicer → mp_view/mp_draw, 2 Reiter, Vorlage/gehaltener Step, Funktions-Knobs, Lesekopf; Bilder screens/50_main_*.png"
+echo "   (10.12.: Hauptseite aus dem Build genommen, Test ruht – Quelle mainpage.c bleibt)"
+echo "== 45. Paarseite (11.12.): alle Knob-Paare im neuen Stil, Ebene je Knob, Waveform-Felder fest; Bilder screens/40_paar_*.png"
+$PY emu_pairpage.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 46. Filtertypen je Spur (11.12.): flt_proc (Frequenzgang 4 Typen, Classic = Original), Encoder auf der Filterseite, engines.cfg; Randomize-Liste in 45; Bilder screens/43_filter_*.png, 42_randomize_*.png"
+$PY emu_filter.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 47. Detektiv (13.12.): kein Bild der alten Seite (linke Taste, Popup zeigen → wv_guard vor Hal_update); Bilder screens/45_blitz_*.png"
+$PY emu_blitz.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 48. Detektiv (13.12.): wer zeigt was – alle Paare × Normal/Fixed/Slicer/Granular × View × Step gehalten × Ebene + Uebergaenge"
+$PY emu_audit.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+echo "== 49. DS Save new (13.12.): Liste/Kategorie, eigenes Pack „envyu DS User/My <Kategorie>“, Pool-Ordner, Name neu bei Kollision, DS-Signatur"
+$PY emu_dssave.py PolyendPlay_v1.6.0_mod.ppf | tail -1
+$PY emu_dsproj.py PolyendPlay_v1.6.0_mod.ppf | tail -1   # 15.12.: DS-Sounds gehoeren zum Projekt (Autosave, Save new, Update)
+$PY emu_projsafe.py PolyendPlay_v1.6.0_mod.ppf | tail -1   # 20.12.: Projekt laden/speichern bei knappem Heap ohne Verlust (Fall Writer-flowers), SDRAM-Bereich, Undo auf der DS-Seite
 echo "== 32-Bit-Hosttests (8, 11, 13, 15, 17, 19, 21, 24) → test32.sh"
 if [ $M32 = 1 ]; then ./test32.sh
 elif command -v docker >/dev/null && DOCKER_HOST=${DOCKER_HOST:-unix://$HOME/.colima/default/docker.sock} docker image inspect play-test32 >/dev/null 2>&1; then

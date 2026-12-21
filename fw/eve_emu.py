@@ -25,6 +25,11 @@ RAM_CMD = 0x308000
 REG_ID, REG_CPURESET, REG_DLSWAP = 0x302000, 0x302020, 0x302054
 REG_CMD_READ, REG_CMD_WRITE, REG_CMD_DL = 0x3020F8, 0x3020FC, 0x302100
 OPT_CENTERX, OPT_CENTERY, OPT_RIGHTX = 0x200, 0x400, 0x800
+# FT800/FT81x ROM-Fonts (Datenblatt DS_FT800 Tab. 4-7/4-8): Vorschub je Zeichen 32…126, Zellenhoehe; PIL-Groesse fuer die Glyphen
+ROMW = {26: [3, 4, 5, 9, 8, 10, 9, 3, 5, 5, 6, 8, 3, 6, 4, 6, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 7, 8, 7, 7, 13, 9, 9, 9, 9, 8, 8, 9, 10, 4, 8, 9, 8, 12, 10, 10, 9, 10, 9, 9, 9, 9, 9, 12, 9, 9, 8, 4, 6, 4, 6, 7, 4, 8, 8, 7, 8, 7, 5, 8, 8, 4, 4, 8, 4, 12, 8, 8, 8, 8, 5, 7, 5, 8, 7, 11, 7, 7, 7, 5, 3, 5, 10], 27: [4, 4, 6, 11, 10, 12, 11, 4, 6, 6, 7, 10, 4, 8, 5, 7, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 4, 4, 9, 10, 9, 8, 15, 11, 11, 11, 12, 9, 9, 12, 12, 5, 9, 11, 9, 15, 12, 12, 11, 12, 11, 10, 10, 12, 11, 15, 11, 11, 10, 5, 7, 5, 7, 8, 5, 9, 10, 9, 10, 9, 6, 10, 10, 4, 4, 9, 4, 15, 10, 10, 10, 10, 6, 9, 6, 10, 9, 13, 9, 9, 9, 6, 4, 6, 12], 28: [5, 6, 8, 13, 12, 15, 13, 5, 7, 7, 9, 12, 5, 9, 6, 9, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 5, 5, 11, 12, 11, 10, 19, 13, 13, 13, 14, 12, 12, 14, 15, 6, 12, 14, 12, 18, 15, 14, 13, 15, 13, 13, 13, 14, 14, 18, 13, 13, 13, 6, 9, 6, 9, 10, 7, 12, 12, 11, 12, 11, 8, 12, 12, 5, 5, 11, 5, 18, 12, 12, 12, 12, 7, 11, 7, 12, 11, 16, 11, 11, 11, 7, 5, 7, 14]}
+ROMH = {26: 16, 27: 20, 28: 25}
+ROMPIL = {26: 15, 27: 18, 28: 22}
+def rom_width(font, s): return sum(ROMW[font][ord(c) - 32] if 32 <= ord(c) <= 126 else ROMW[font][0] for c in s)
 
 
 class Eve:
@@ -182,7 +187,7 @@ class Eve:
     # ------------------------------------------------------------------ Rastern
     def render(self):
         fb = np.zeros((H, W, 4), np.float32)
-        ctx = dict(color=(1.0, 1.0, 1.0), a=1.0, lw=16, ps=16, sc=(0, 0, W, H), bs=2, bd=4, handle=0, cell=0, vf=4,
+        ctx = dict(tf=(256, 0, 0, 0, 256, 0), color=(1.0, 1.0, 1.0), a=1.0, lw=16, ps=16, sc=(0, 0, W, H), bs=2, bd=4, handle=0, cell=0, vf=4,
                    cc=(0.0, 0.0, 0.0), ca=0.0)
         stack = []; prim = 0; verts = []
         self.stats = dict(words=0, prims={})
@@ -220,18 +225,23 @@ class Eve:
             elif prim in (3, 4):                                               # LINES / LINE_STRIP
                 segs = list(zip(vs[0::2], vs[1::2])) if prim == 3 else list(zip(vs[:-1], vs[1:]))
                 for (x0, y0, *_), (x1, y1, _h, _c, st) in segs:
-                    col, a = use(st); hw = max(st["lw"] / 16.0, 0.5)
+                    # 12.12.: geraetegetreu – LINE_WIDTH ist der Radius (Mitte bis Rand, FT81x), Pixelmitten bei +0.5,
+                    # Kantenglaettung ueber die Abdeckung. Eine "16" ist am Geraet 2 px breit, 1 px scharf = 8 auf der Pixelmitte.
+                    col, a = use(st); r = st["lw"] / 16.0
+                    cx_, cy_ = xx + 0.5, yy + 0.5
                     dx, dy = x1 - x0, y1 - y0; L2 = dx * dx + dy * dy
-                    t = np.clip(((xx - x0) * dx + (yy - y0) * dy) / L2, 0, 1) if L2 else 0
+                    t = np.clip(((cx_ - x0) * dx + (cy_ - y0) * dy) / L2, 0, 1) if L2 else 0
                     px, py = x0 + t * dx, y0 + t * dy
-                    blend((xx - px) ** 2 + (yy - py) ** 2 <= hw * hw * 0.25 + 0.25, col, a)
+                    cov = np.clip(r + 0.5 - np.sqrt((cx_ - px) ** 2 + (cy_ - py) ** 2), 0, 1)
+                    blend(cov > 0.004, col, a * cov)
             elif prim == 2:                                                    # POINTS
                 for (x0, y0, _h, _c, st) in vs:
                     col, a = use(st); r = st["ps"] / 16.0
-                    blend((xx - x0) ** 2 + (yy - y0) ** 2 <= r * r, col, a)
+                    cov = np.clip(r + 0.5 - np.sqrt((xx + 0.5 - x0) ** 2 + (yy + 0.5 - y0) ** 2), 0, 1)   # 12.12.: wie Linien
+                    blend(cov > 0.004, col, a * cov)
             elif prim == 1:                                                    # BITMAPS
                 for (x0, y0, hd, cl, st) in vs:
-                    col, a = use(st); self.blit(fb, blend, int(x0), int(y0), hd, cl, col, a)
+                    col, a = use(st); self._tf = ctx["tf"]; self.blit(fb, blend, int(x0), int(y0), hd, cl, col, a)
             ctx.update(keep)
         def vstate():
             return dict(color=ctx["color"], a=ctx["a"], lw=ctx["lw"], ps=ctx["ps"], sc=ctx["sc"], bs=ctx["bs"], bd=ctx["bd"])
@@ -275,7 +285,11 @@ class Eve:
             elif op == 0x27: ctx["vf"] = w & 7
             elif op == 0xFE: self.gradient(fb, blend, ctx, self.grad[w & 0xFFFFFF])
             elif op == 0xFD: self.rom_text(fb, blend, ctx, self.romtext[w & 0xFFFFFF])
-            elif op in (0x03, 0x09, 0x0A, 0x0C, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x20, 0x2D): pass
+            elif 0x15 <= op <= 0x1A:                                    # 052: BITMAP_TRANSFORM_A…F (nur 90°-Drehung ausgewertet)
+                k = op - 0x15; v = w & (0xFFFFFF if k in (2, 5) else 0x1FFFF)
+                if k not in (2, 5) and v & 0x10000: v -= 0x20000
+                t = list(ctx["tf"]); t[k] = v; ctx["tf"] = tuple(t)
+            elif op in (0x03, 0x09, 0x0A, 0x0C, 0x11, 0x12, 0x13, 0x14, 0x20, 0x2D): pass
             else: raise RuntimeError(f"EVE-Modell: unbekannter DL-Befehl {w:08X} bei {p - 4:#x}")
         if verts and prim: draw(verts)
         img = (fb[:, :, :3] * 255 + 0.5).astype(np.uint8)
@@ -298,8 +312,28 @@ class Eve:
         blend(np.ones((H, W), bool), rgb, ctx["a"])
 
     def rom_text(self, fb, blend, ctx, t):
+        """10.12. (Nutzer: Emulator-Schrift kleiner als am Geraet): Fonts 26–28 mit den echten Zeichenbreiten und Zellenhoehen
+        aus dem FT800-Datenblatt (Tabellen 4-7/4-8, Spalte 26 ab 'V' um eine Zeile verrutscht → korrigiert). Glyphen weiter PIL,
+        aber jedes Zeichen auf seinem echten Vorschub → Wortbreiten wie am Display."""
         from PIL import Image, ImageDraw, ImageFont
         x, y, font, opt, s = t
+        if font in ROMW:
+            cellh, size = ROMH[font], ROMPIL[font]
+            try: f = ImageFont.load_default(size=size)
+            except TypeError: f = ImageFont.load_default()
+            adv = [ROMW[font][ord(c) - 32] if 32 <= ord(c) <= 126 else ROMW[font][0] for c in s]
+            tw = sum(adv)
+            if opt & OPT_RIGHTX: x -= tw
+            elif opt & OPT_CENTERX: x -= tw / 2
+            if opt & OPT_CENTERY: y -= cellh / 2
+            im = Image.new("L", (W, H), 0); dr = ImageDraw.Draw(im)
+            cx = x; yo = y + (cellh - size) / 2 - 1
+            for c, a_ in zip(s, adv):
+                gw = dr.textlength(c, font=f)
+                dr.text((cx + (a_ - gw) / 2, yo), c, fill=255, font=f); cx += a_
+            al = np.asarray(im, np.float32) / 255
+            blend(al > 0, np.array(ctx["color"], np.float32), al * ctx["a"])
+            return
         size = {16: 8, 17: 8, 18: 16, 19: 16, 20: 8, 21: 13, 22: 16, 23: 20, 24: 25, 25: 32, 26: 12, 27: 15, 28: 18, 29: 22, 30: 28, 31: 36}[font]
         try: f = ImageFont.load_default(size=size)
         except TypeError: f = ImageFont.load_default()
@@ -327,6 +361,15 @@ class Eve:
             rgbp = np.stack([r, g, b], 2).astype(np.float32); pix = None
         else: return
         bw = min(bw or stride, W); bh = min(bh or lh, lh)
+        tf = getattr(self, "_tf", (256, 0, 0, 0, 256, 0))
+        if pix is not None and tf[0] == 0 and tf[1] == 256 and tf[3] == -256 and tf[4] == 0:   # 052: 90° im Uhrzeigersinn
+            pix = np.fliplr(pix.T)
+        elif pix is not None and tf[1] == 0 and tf[3] == 0 and tf[2] == 0 and tf[5] == 0 and tf[0] == tf[4] and 0 < tf[0] != 256:   # 12.12.: gleichmaessig skaliert (bilinear)
+            from PIL import Image
+            s = 256.0 / tf[0]
+            im = Image.fromarray((pix * 255).astype(np.uint8)).resize((max(1, int(pix.shape[1] * s + 0.5)), max(1, int(pix.shape[0] * s + 0.5))), Image.BILINEAR)
+            pix = np.asarray(im).astype(np.float32) / 255; bh = h.get("h", 0) or pix.shape[0]
+        if pix is not None: bw = min(h.get("w", 0) or bw, pix.shape[1], W); bh = min(h.get("h", 0) or bh, pix.shape[0])
         rgb_full = np.zeros((H, W, 3), np.float32); al = np.zeros((H, W), np.float32); m = np.zeros((H, W), bool)
         for yy in range(bh):
             Y = y0 + yy

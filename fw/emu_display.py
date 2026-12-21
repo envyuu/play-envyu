@@ -59,6 +59,11 @@ class Disp:
         self.rig = rig = Rig(img, patched, nm, track=track)
         self.e = e = rig.e
         self.nm = nm; self.patched = patched
+        from unicorn.arm_const import UC_ARM_REG_R0 as _R0, UC_ARM_REG_PC as _PC, UC_ARM_REG_LR as _LR
+        from unicorn import UC_HOOK_CODE as _HC
+        def _sp(uc_, a_, s_, u_):                          # 14.12.: STEP_PTR (FUN_0002c37c) – Sequenzer-Kette fehlt in der Attrappe → Test-Step
+            uc_.reg_write(_R0, self.rig.step or 0); uc_.reg_write(_PC, uc_.reg_read(_LR))
+        e.uc.hook_add(_HC, _sp, begin=0x2C37C, end=0x2C37D)
         e.uc.mem_map(SDRAM, 0x400000)
         self.eve = eve = Eve()
         uc = e.uc
@@ -113,9 +118,16 @@ class Disp:
         """Hauptschleife des Widget-Managers: FUN_00003C90 bis die Warteschlange leer ist."""
         e = self.e
         f0 = len(self.eve.frames)
+        flush = 0
         for _ in range(n):
             e.call(0x3C91, MGR)
-            if e.uc.mem_read(MGR + 0x14, 1)[0] == 0 and e.r32(MGR + 0x20) == e.r32(MGR + 0x24): break
+            if e.uc.mem_read(MGR + 0x14, 1)[0] == 0 and e.r32(MGR + 0x20) == e.r32(MGR + 0x24):
+                # 15.12.: wave.c redraw_me stellt Neuzeichnen zurueck, solange der Manager beschaeftigt ist (wv_t.obj[15]);
+                # auf dem Geraet holt die naechste Hauptschleife (wv_poll) es nach – hier ebenso
+                if flush < 4 and getattr(self, "patched", False) and "wv_poll" in self.nm and e.r32(WV + 0x88 + 60):
+                    ms = e.r32(0x20000D7C); self.tfl = getattr(self, "tfl", 0) + 25; e.w32(0x20000D7C, ms + self.tfl)   # Uhr steht im Test, hier laufend weiter; 16.12.: hoechstens 50 Bilder/s
+                    flush += 1; e.call(self.nm["wv_poll"] | 1); e.w32(0x20000D7C, ms); continue
+                break
         return len(self.eve.frames) - f0
 
     def show(self, i0, i1, v0, v1, have=(1, 1), rel=(0, 0), step=True, extra=None):
@@ -151,6 +163,9 @@ def main():
         diff = [a for a in range(0, 0xB069C) if img[a] != i22[a]]
         new = list(range(0x2FEC8, 0x2FECC)) + list(range(0xA015C, 0xA0160))
         for a24 in (0x1E0D2, 0x1E206, 0x1DFF4, 0x41A92, 0xA99D4): new += list(range(a24, a24 + 4))   # 026: Stellen von 024
+        new += list(range(0x33CDC, 0x33CE0)) + list(range(0x32F80, 0x32F84))   # 16.12.: Menue Samples (ds_samples_menu, ds_unused_hook)
+        new += list(range(0x9AE78, 0x9AE7C))                               # 15.12.: ds_same_hook (Dateivergleich beim Projekt-Speichern)
+        new += [a_ + k for a_ in (0x9AE4C, 0x1DFD0, 0x1E116, 0x1E3E0) for k in range(4)]   # 20.12.: projsafe.c
         for a26 in (0x3B77E, 0xA5A70, 0xA0160, 0xA0164, 0xA5A68, 0x3A75A, 0x3A784): new += list(range(a26, a26 + 4))   # 026: View-Slicer
         new += list(range(0xA97EC, 0xA97F0)) + list(range(0x30840, 0x30844)) + list(range(0xA0168, 0xA016C))                                                                      # 045: Tap Tempo
         for a45 in (0x52C4, 0x6E20, 0x6F28, 0x6FAE, 0x711E, 0x7176, 0x722E, 0x4EBC): new += list(range(a45, a45 + 4))   # 045: Color Mode
@@ -162,6 +177,10 @@ def main():
         new += list(range(0x9BAD0, 0x9BAD4))                               # 049: RAM-Adresse Konfig.-Deskriptor 0x1FFFD4C0 → 0x1FFFD4A0 (390 B)
         new += list(range(0x405C, 0x4060))                                 # 046: Startbild (Gfx_init-Endsprung → bs_boot)
         new += list(range(0xA05FC, 0xA0600))                               # 17.11.: Ladebildschirm (vtable 0xA05F8 [1] → ld_create)
+        new += list(range(0xA0158, 0xA015C)) + list(range(0x9AF44, 0x9AF48)) + list(range(0xA980C, 0xA9810))   # 053: Norns Mode (aus 048)
+        new += list(range(0x38E24, 0x38E28)) + list(range(0x17918, 0x1791C)) + list(range(0x20664, 0x20668))   # 0.3 (11.12.): rz_view_hook, flt_proc, fp_view_hook
+        for a_ in (0x169B2, 0x169EA, 0x16A1E, 0x16A48, 0x16A64, 0x16A82, 0x16A9E): new += list(range(a_, a_ + 4))   # 055: LFO (bl → lfo_read)
+        for a_ in (0x1676C, 0x16798, 0x16834, 0x1685E, 0x153BC, 0x15462, 0x9BEAC): new += list(range(a_, a_ + 4))   # 055h: LFO Seite 2 (Anschlag, Mixer)
         rest = sorted({a & ~3 for a in diff if a not in new})
         def tgt(im, a):                                # Zeiger (|1) oder Thumb-BL-Ziel
             w = struct.unpack_from("<I", im, a)[0]
@@ -212,9 +231,14 @@ def main():
     WX_, WY_, WW_, WH_ = 8, 64, 304, 120
     lumN = fr1[WY_:WY_ + WH_, WX_:WX_ + WW_].astype(int).max(axis=2)
     xa_, xb_ = WW_ * 0x4000 // 0x7FFF, WW_ * 0x6000 // 0x7FFF
+    # 12.12.: Sample-Paar – Uebersicht rechts oben (x 208…312, y 32…108), gespielter Bereich hell, Rest gedimmt
+    WX_, WY_, WW_, WH_ = 208, 32, 104, 76
+    lumN = fr1[WY_:WY_ + WH_, WX_:WX_ + WW_].astype(int).max(axis=2)
+    xa_, xb_ = WW_ * 0x4000 // 0x7FFF, WW_ * 0x6000 // 0x7FFF
     inN = lumN[:, xa_ + 3:xb_ - 3]; outN = np.concatenate([lumN[:, :xa_ - 3], lumN[:, xb_ + 3:]], 1)
     check(not np.array_equal(fr1, orig_frame) and int((inN > 200).sum()) > 100, f"Normal-Spur: Waveform, gespielter Bereich hell ({int((inN > 200).sum())} Px)")
-    check(int((outN > 200).sum()) < 30 and int((outN > 60).sum()) > 300, "Normal-Spur: ausserhalb Start…Ende gedimmt")
+    check(int((outN > 200).sum()) < 30 and int((outN > 60).sum()) > 150, f"Normal-Spur: ausserhalb Start…Ende gedimmt ({int((outN > 200).sum())} hell, {int((outN > 60).sum())} gedimmt)")
+    WX_, WY_, WW_, WH_ = 208, 32, 104, 164                 # 12.12.: Grafik rechts in voller Hoehe
     print("3b) 045: Spur 1 Normal, Attack/Decay-Seite: Waveform mit Huellkurve (Formatter 13/14 → fmt_ad)")
     fr1b = d1.show(13, 14, 2000, 3000, extra={10: 0x2000, 11: 0x7000})
     save_png(fr1b, os.path.join(SCREENS, "03o_normal_attack_decay.png"))
@@ -231,21 +255,24 @@ def main():
     lumB = fr1b[WY_:WY_ + WH_, WX_:WX_ + WW_].astype(int).max(axis=2)
     check(d1.e.r32(0x1FFFB700 + 0x70) == 0xF, "Formatter 13/14/9/15 umgebogen (fad_t.ok)")
     check(int((lumB > 200).sum()) > 100, f"Attack/Decay-Seite zeigt die Waveform ({int((lumB > 200).sum())} Px hell)")
-    x0_, x1_ = WW_ * 0x2000 // 0x7FFF, WW_ * 0x7000 // 0x7FFF; xa_ = x0_ + (x1_ - x0_) * 20 // 100
+    x0_, x1_ = 0, WW_ - 1; xa_ = x0_ + (x1_ - x0_) * 20 // 100   # 12.12.: gespielter Bereich fuellt die Grafik
     boxB = fr1b[WY_:WY_ + WH_, WX_:WX_ + WW_].astype(int)
-    envp = ((abs(boxB[:, :, 0] - 0x9A) < 8) & (abs(boxB[:, :, 2] - 0x9A) < 8))   # 13.11.: Umriss 0x9A9A9A
-    check(int(envp[5:WH_ - 5, x0_ + 3:xa_ - 3].sum()) > 20, f"Huellkurve: Attack-Rampe ueber 20 % des gespielten Teils ({int(envp[5:WH_ - 5, x0_ + 3:xa_ - 3].sum())} Px)")
+    envp = (boxB[:, :, 0] > 200) & (boxB[:, :, 2] > 200)   # Attack im Fokus: weisse Rampe
+    lo_ = envp[WH_ // 2:WH_ - 3, x0_ + 1:xa_ - 1]; hi_ = envp[3:WH_ // 2, x0_ + 1:xa_ - 1]
+    check(int(lo_.sum()) > 10 and int(hi_.sum()) > 10, f"Huellkurve: Attack-Rampe ueber 20 % des gespielten Teils ({int(lo_.sum())}/{int(hi_.sum())} Px)")
     check(d1.e.r32(WV) == 0x57A7E023, "wv_t initialisiert (magic)")
 
     print("3d) 13.11.: Spur gewaehlt (Bulk, Werte relativ) – Ansicht erscheint auf normaler und Slicer-Spur, Texte relativ")
     try:
         d1.e.w32(0x1FFF4518, 1); d1.e.w32(0x1FFF450C + 0x7C, d1.rig.step)
-        for mode_, want_ in ((0, "Start +0.0 %"), (4, "Start +0%")):
+        for mode_, want_ in ((0, "~250 ms"), (4, "+0%")):   # 12.12.: normal = Sample-Paar, Wert ohne Bezeichnung
+              # 11.12.: normal = absolute Werte des ersten Steps mit "~", feste Einheiten
             d1.rig.set_mode(0, mode_)
             d1.rig.write_step({9: d1.sidx, 10: 0x1000, 11: 0x6000, 13: 2000, 14: 3000})
             frf = d1.show(10, 11, 0, 0, rel=(1, 1), step=False)
             tf = [c[5] for c in d1.eve.cmd_log if c[0] == 0x0C][-6:]
-            lumF = frf[WY_:WY_ + WH_, WX_:WX_ + WW_].astype(int).max(axis=2)
+            gx_ = (8, 106, 304, 120) if mode_ else (WX_, WY_, WW_, WH_)   # 12.12.: Slicer volle Breite (fs_draw)
+            lumF = frf[gx_[1]:gx_[1] + gx_[3], gx_[0]:gx_[0] + gx_[2]].astype(int).max(axis=2)
             check(d1.e.uc.mem_read(WV + 8, 1)[0] == 1 and want_ in tf and int((lumF > 200).sum()) > 100,
                   f"Spur gewaehlt, {'Slicer' if mode_ else 'normal'}: Waveform + Text {want_!r} ({tf})")
             save_png(frf, os.path.join(SCREENS, f"03r_spur_gewaehlt_{'slicer' if mode_ else 'normal'}.png"))
@@ -255,7 +282,7 @@ def main():
         d1.rig.write_step({9: d1.sidx, 10: 0x1000, 11: 0x6000, 13: 2000, 14: 3000})
         frl = d1.show(13, 14, 2000, 3000, extra={10: 0x1000, 11: 0x6000})
         tl = [c[5] for c in d1.eve.cmd_log if c[0] == 0x0C][-6:]
-        check(any(x.startswith("Attack ") for x in tl) and any(x.startswith("Decay ") for x in tl), f"13.11.: Slicer zeigt Bezeichnungen vor den Werten ({tl})")
+        check("Attack" in tl and "Decay" in tl and "20.0%" in tl, f"13.11.: Slicer zeigt Bezeichnungen und Werte ({tl})")
         save_png(frl, os.path.join(SCREENS, "03s_slicer_attack_decay.png"))
         d1.e.w32(0x1FFF4518, 0); d1.rig.set_mode(0, 0)
     except Exception as ex_:
@@ -292,9 +319,9 @@ def main():
     ids = [e.r32(VIEW + 0xDC + 4 * i) for i in range(6)]
     check(not any(d1.visible(i) for i in ids[2:]) and not d1.visible(ids[1]), "Original-Wert-/Balken-Widgets und Name 2 verborgen")
     tl = [c[5] for c in eve_cmds(d1, 0x0C)[-6:]]
-    check("Slice 3/16" in tl and "Gate 75%" in tl, f"Texte im eigenen Widget: {tl}")
-    # Geometrie (muss zu wave.c passen)
-    WX, WY, WW, WH = 8, 64, 304, 120
+    check("3/16" in tl and "75%" in tl and "Gate" in tl, f"Texte im eigenen Widget (12.12.: Name und Wert getrennt): {tl}")
+    # Geometrie (12.12.: pairpage.c fs_draw, Waveform 1:1 ab y 106)
+    WX, WY, WW, WH = 8, 106, 304, 120
     box = fr2[WY:WY + WH, WX:WX + WW].astype(int)
     lum = box.max(axis=2)
     xs0 = WW * 2 // 16; xs1 = WW * 3 // 16
@@ -303,15 +330,17 @@ def main():
     check(int((outside > 200).sum()) < 30 and int((outside > 60).sum()) > 300, "Pixel: andere Slices gedimmt (grau)")
     gx = xs0 + (xs1 - xs0) * gate // 0x7FFF
     col = fr2[WY + 4:WY + WH - 4, WX + gx - 1:WX + gx + 2].astype(int)
-    check(int(((col[:, :, 0] > 200) & (col[:, :, 1] < 140)).sum()) > 40, f"Pixel: Gate-Marke (Akzentfarbe) bei x={WX + gx}")
+    colm = fr2[WY + 4:WY + WH - 4, WX + gx - 2:WX + gx + 3].astype(int).max(axis=2)
+    check(int((colm > 100).sum()) > 40, f"Pixel: Gate-Klammer (12.12.: 1 px wie die Sample-Paare) bei x={WX + gx}")
     # Huellkurve: Spalte mit Anschlag hoch, Ende des Slices niedrig
     hcol = lambda x: int((lum[:, x] > 60).sum())
     check(hcol(xs0 + 1) > 3 * max(1, hcol(xs1 - 3)), f"Pixel: Anschlag am Slice-Anfang ({hcol(xs0 + 1)} px) > Ausklang ({hcol(xs1 - 3)} px)")
     top = lum[2]                                           # oberste Zeile der Box: dort keine Waveform
     exp = [k * WW // 16 for k in range(1, 16)]
-    hit = [x for x in exp if top[x] >= 0x40]
-    gaps = [x for x in range(4, WW - 4) if all(abs(x - y) > 2 for y in exp) and not (xs0 <= x <= xs1) and top[x] >= 0x40]
-    check(len(hit) == 15 and not gaps, f"Pixel: 15 Slice-Grenzen genau bei k·304/16 ({len(hit)} gefunden, {len(gaps)} Fremdspalten)")
+    hit = [x for x in exp if top[x] >= 0x20]               # 14.12. B3: Grenzen durchgehend im schwaechsten Grau 0x262626
+    gaps = [x for x in range(4, WW - 4) if all(abs(x - y) > 2 for y in exp) and not (xs0 <= x <= xs1) and top[x] >= 0x20]
+    miss = [x for x in exp if x not in hit]
+    check(len(hit) == 15 and not gaps, f"Pixel: 15 Slice-Grenzen genau bei k·304/16 ({len(hit)} gefunden, {len(gaps)} Fremdspalten, fehlt {miss}, Slice {xs0}…{xs1})")
     mydl = e.r32(e.r32(e.r32(MGR + 8) + 4 * slot) + 8)
     print(f"   Display-Liste gesamt {len(d1.eve.last_dl)} Worte, eigenes Widget {mydl} Byte, Original-Seite {len(orig_dl)} Worte")
     check(0 < mydl < 0x1000 and len(d1.eve.last_dl) * 4 < 0x2000, "eigene Liste < 4 KB, gesamte Display-Liste < 8 KB (Grenze des Bildaufbaus)")
@@ -339,11 +368,11 @@ def main():
     check(len(sp) > 10 and nsp >= 0.6 * len(sp) and nbg > 0.6 * (px - sw - 8), f"Pixel: Spray-Band links der Position ({sw} px, {nsp}/{len(sp)} Px 0x1E, davor kein grauer Kasten)")
 
     IN_GRAN = False
-    print("6) Zurueck auf einen normalen Parameter (Volume/Pan): Waveform aus, Original-Widgets wieder da")
+    print("6) Zurueck auf einen normalen Parameter (Volume/Pan): Paarseite statt Waveform (13.12.: auch auf Granular), Original-Widgets verborgen")
     fr4 = d1.show(0, 1, 0x1000, 0)
-    on = e.uc.mem_read(WV + 0x08, 1)[0]
-    check(on == 0 and not d1.visible(slot), "Waveform-Modus aus, eigenes Widget verborgen")
-    check(all(d1.visible(i) for i in ids), "alle 6 Original-Widgets wieder sichtbar")
+    on = e.uc.mem_read(WV + 0x08, 1)[0]; ppon = e.uc.mem_read(0x1FFFB954 + 0x0B, 1)[0]; kind = e.uc.mem_read(0x1FFFB954 + 0x18, 1)[0]
+    check(on == 1 and ppon == 1 and kind == 0 and d1.visible(slot), f"Paarseite an (on {on}, pp {ppon}, kind {kind}), eigenes Widget sichtbar")
+    check(not any(d1.visible(i) for i in ids), "Original-Widgets verborgen (keine alte Seite)")
     save_png(fr4, os.path.join(SCREENS, "04_back_to_volume.png"))
 
     print("7) Seite wird abgebaut (vt[2] 0x2F14C): wv_poll verbirgt das eigene Widget")
@@ -387,6 +416,8 @@ def main():
     print("9) Live Rec mit Attrappe von usbrec.c (fx_rectest.bin, nur Test): lang = USB-Aufnahme, kurz = Live Rec")
     timg = bytearray(img); tb = open(os.path.join(HERE, "fx_rectest.bin"), "rb").read()
     timg[0xB069C:0xB069C + len(tb)] = tb
+    te = open(os.path.join(HERE, "fx_rectest_ext.bin"), "rb").read()      # 052: eigener ext-Bereich des Test-Binarys
+    timg[0xC3000:0xC3000 + len(te)] = te
     tnm = {l.split()[2]: int(l.split()[0], 16) for l in os.popen("arm-none-eabi-nm " + os.path.join(HERE, "fx_rectest.elf")) if len(l.split()) == 3}
     d2 = Disp(timg, True, tnm); e2 = d2.e
     hk = tnm["lr_button_hook"] | 1                  # 026: Adresse im Test-Binary (Linkreihenfolge weicht ab)
@@ -486,10 +517,12 @@ def main():
     frv = dv.eve.frames[-1]
     save_png(frv, os.path.join(SCREENS, "06_view_slicer_029.png"))
     texts = [c[5] for c in dv.eve.cmd_log if c[0] == 0x0C][-5:]   # 045: + "VIEW"
-    check(any("Rec 003" in x for x in texts) and any("Slice 3/16" in x for x in texts) and any("16 Slices" in x and "+" in x and "ms" in x for x in texts) and any("Gate 75%" in x for x in texts), f"Texte der Seite: {texts}")
-    box = frv[64:184, 8:312]
+    texts = [c[5] for c in dv.eve.cmd_log if c[0] == 0x0C][-7:]   # 13.12.: Paar-Stil – Name und Wert getrennt
+    check(any("Rec 003" in x for x in texts) and any("Slice 3/16" in x for x in texts) and "Slices" in texts and any(x.startswith("16") and "+46 ms" in x for x in texts) and "Gate" in texts and "75%" in texts, f"Texte der Seite: {texts}")
+    box = frv[106:226, 8:312]                                  # 13.12.: Waveform 1:1 ab y 106
     check(not ((box[:, :, 0] == 0x11) & (box[:, :, 1] == 0x11) & (box[:, :, 2] == 0x11)).any(), "kein grauer Kasten (0x111111) mehr in der Box")
-    check(not ((box[:, :, 0] == 0x30) & (box[:, :, 1] == 0x30) & (box[:, :, 2] == 0x30)).any() and (box.min(axis=2) > 0xE0).sum() > 20, "13.11.: kein heller Kasten mehr, aktiver Slice ueber helle Waveform erkennbar")
+    n30 = int(((box[:, :, 0] == 0x30) & (box[:, :, 1] == 0x30) & (box[:, :, 2] == 0x30)).sum()); nhi = int((box.min(axis=2) > 0xE0).sum())
+    check(n30 < 300 and nhi > 20, f"13.11.: kein heller Kasten mehr ({n30} Px 0x303030, 14.12.: Mischfarbe Grenzlinie/Waveform erlaubt), aktiver Slice hell ({nhi} Px)")
     print(f"{checks} Pruefungen, {fails} Fehler")
     sys.exit(1 if fails else 0)
 
