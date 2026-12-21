@@ -4,16 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>play-envyu</title>
-<meta name="description" content="Unofficial community firmware mod for the Polyend Play: beat slicer, sampling over USB, USB audio, tap tempo, MIDI effects, arpeggiator and new randomize types.">
+<meta name="description" content="Unofficial community firmware mod for the Polyend Play: drum synth, LFOs, granular, filter types, beat slicer, sampling over USB, USB audio, tap tempo, MIDI effects, arpeggiator and new randomize types.">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=12">
+<link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <a class="brand" href="#main">play-envyu</a>
   <nav aria-label="Sections">
-    <a href="#ds">Drums</a><a href="#lfo">LFO</a><a href="#slicer">Slicer</a><a href="#rec">Sampling</a><a href="#map">Map</a><a href="#usb">USB audio</a><a href="#perform">Perform</a><a href="#arp">Arp</a><a href="#scale">Randomize</a><a href="#new">More</a><a href="#install">Install</a><a href="#help">Help</a>
+    <a href="#ds">Drums</a><a href="#lfo">LFO</a><a href="#granular">Granular</a><a href="#filters">Filters</a><a href="#slicer">Slicer</a><a href="#rec">Sampling</a><a href="#map">Map</a><a href="#usb">USB audio</a><a href="#perform">Perform</a><a href="#arp">Arp</a><a href="#scale">Randomize</a><a href="#new">More</a><a href="#install">Install</a><a href="#help">Help</a>
   </nav>
 </header>
 
@@ -39,6 +39,20 @@
 <section id="ds">
   <h2>envyu DS drum synth <span class="new">new in 0.3</span></h2>
   <p class="sub">Drums that are synthesized on the Play while they play, not samples. Each sound is a small <em>DS</em> file that holds its settings, so you load it like any sample. Every step can use a different one.</p>
+  <div class="lab wide" id="dsLab">
+    <div class="labcol">
+      <figure class="stage"><div class="pd"><canvas id="dsCanvas" width="960" height="720" role="img" aria-label="Simulated display: parameter page of a DS sound"></canvas></div><figcaption>Simulated display</figcaption></figure>
+      <div class="wavebox"><canvas id="dsWave" width="640" height="110" aria-hidden="true"></canvas><span id="dsLen"></span></div>
+    </div>
+    <div class="scope">
+      <div class="scope-head"><span class="seg" id="dsTracks" role="group" aria-label="Track to edit"></span><button class="btn small" id="dsPlay">▶ Hear it</button></div>
+      <div class="labbar"><label>Sound <select id="dsSound"></select></label><button class="btn small" id="dsMutate">Mutate</button><button class="btn small" id="dsUndo" disabled>Undo</button></div>
+      <div id="dsKnobs"></div>
+      <div id="dsTip"></div>
+    </div>
+  </div>
+  <div class="dssteps" id="dsSteps"></div>
+  <p class="foot">Press <em>Hear it</em>, pick a track and turn its knobs while the beat runs. This is the synth code of the mod itself, compiled for your browser, with the presets of the free kit.</p>
   <div class="newcards">
     <article><h3>8 models</h3><p>Kick, Kick 2, Snare, Snare 2, Hat, Clap, Cowbell and Tom. The free kit has 16 sounds to start from.</p></article>
     <article><h3>Every parameter on a knob</h3><p>Select a track with a DS sound and press <kbd>View</kbd>. The page shows the model's parameters on the knobs, and you hear every turn right away.</p></article>
@@ -53,6 +67,15 @@
 <section id="lfo">
   <h2>LFOs <span class="new">new in 0.3</span></h2>
   <p class="sub">Eight LFOs, one per track by default. Hold <kbd>Shift</kbd> and turn a knob: the track's LFO now moves that parameter, and the amount follows how far you turn. Turn back to zero to stop it.</p>
+  <div class="seg presets" role="group" aria-label="Examples"><button data-lfo type="button">Slow filter</button><button data-lfo type="button">Pumping</button><button data-lfo type="button">LFO moves LFO</button><button data-lfo type="button">Random</button></div>
+  <div class="lab wide" id="lfoLab">
+    <figure class="stage"><div class="pd"><canvas id="lfoCanvas" width="960" height="720" role="img" aria-label="Simulated display: LFO page with the running curve"></canvas></div><figcaption>Simulated display</figcaption></figure>
+    <div class="scope">
+      <div class="scope-head"><strong>Same knobs as on the Play</strong><button class="btn small" id="lfoPlay">▶ Hear it</button></div>
+      <div id="lfoKnobs"></div>
+      <div id="lfoTip"></div>
+    </div>
+  </div>
   <div class="newcards">
     <article><h3>What moves</h3><p>Volume, Cutoff, Resonance, Overdrive, Bit Depth, Note (up to an octave each way) and Microtune. The filter keeps its type: a low-pass stays a low-pass.</p></article>
     <article><h3>Shapes and rate</h3><p>Sine, Triangle, Ramp Up, Ramp Down, Square, Sample &amp; Hold and Drift. Free from 0.05 to 42 Hz, or synced from 8 bars to 1/32 with triplets. Restart with Play or run free, bipolar or unipolar.</p></article>
@@ -64,15 +87,73 @@
   </div>
 </section>
 
+<section id="granular">
+  <h2>Granular <span class="new">new in 0.3</span></h2>
+  <p class="sub">A cloud made from one sample. The Play cuts short pieces, <em>grains</em>, out of the sound between the brackets and plays many of them at once. Every dot is one grain. Turn a knob to see and hear what it does.</p>
+  <div class="seg presets" role="group" aria-label="Examples"><button data-gr type="button">Wide cloud</button><button data-gr type="button">Frozen moment</button><button data-gr type="button">Rain</button><button data-gr type="button">Half-speed beat</button></div>
+  <div class="lab wide" id="grLab">
+    <figure class="stage"><div class="pd"><canvas id="grCanvas" width="960" height="720" role="img" aria-label="Simulated display: granular page with waveform and grains" class="grab"></canvas></div><figcaption>Simulated display</figcaption></figure>
+    <div class="scope">
+      <div class="scope-head"><strong>Same knobs as on the Play</strong><button class="btn small" id="grPlay">▶ Hear it</button></div>
+      <div id="grKnobs"></div>
+      <div id="grTip"></div>
+    </div>
+  </div>
+  <p class="desc">Set a sample track to <em>Granular</em> under <em>Engines</em> and the sample turns into a cloud of small grains. In View the track shows its own page: one knob, one parameter, and the cloud with every grain as a dot. The two left buttons switch between CLOUD and SOUND. Steps choose where in the sample and which note; filter and volume belong to the whole track, and a held step can lock its own sound values. Hold <kbd>Shift</kbd> and turn a field to let an LFO move it.</p>
+</section>
+
+<section id="filters">
+  <h2>Filter types <span class="new">new in 0.3</span></h2>
+  <p class="sub">Six filters, and each track picks its own: on the filter page, turn the encoder. Listen to the same riff through all of them.</p>
+  <div class="tabs" id="fltTabs" role="tablist" aria-label="Filter type"></div>
+  <div class="lab wide" id="fltLab">
+    <figure class="stage"><div class="pd"><canvas id="fltCanvas" width="960" height="720" role="img" aria-label="Simulated display: filter page with curve and list of types"></canvas></div><figcaption>Simulated display</figcaption></figure>
+    <div class="scope">
+      <div class="scope-head"><strong id="fltName"></strong><button class="btn small" id="fltPlay">▶ Hear it</button></div>
+      <p class="desc labtext" id="fltText"></p>
+      <div id="fltKnobs"></div>
+      <label class="check"><input type="checkbox" id="fltSweep"> Let an LFO turn the cutoff</label>
+      <canvas id="fltSpec" width="720" height="150" role="img" aria-label="Spectrum of the sound you hear, from low to high"></canvas>
+      <div id="fltTip"></div>
+    </div>
+  </div>
+</section>
+
 <section id="new03">
   <h2>Also new in 0.3</h2>
+  <div class="uihead"><h3>A new look for the knob pages</h3><span class="uinav"><button class="btn small" type="button" id="uiPrev" aria-label="Previous displays">←</button> <button class="btn small" type="button" id="uiNext" aria-label="More displays">→</button></span></div>
+  <p class="desc uitext">Audio tracks show both parameters of a knob, with a picture of what they do. Tap a display to enlarge it. MIDI tracks keep the original pages.</p>
+  <div class="uistrip" id="uiStrip" role="group" aria-label="Displays of the new knob pages">
+    <button type="button" class="uishot"><img src="img/ui/main.png" width="640" height="480" loading="lazy" alt=""><b>Main page</b><span>Waveform, envelope and all values of a step at a glance</span></button>
+    <button type="button" class="uishot"><img src="img/ui/volume.png" width="640" height="480" loading="lazy" alt=""><b>Volume and Pan</b><span>See where the sound sits between left and right</span></button>
+    <button type="button" class="uishot"><img src="img/ui/note.png" width="640" height="480" loading="lazy" alt=""><b>Note and Microtune</b><span>The note on a small keyboard</span></button>
+    <button type="button" class="uishot"><img src="img/ui/drive.png" width="640" height="480" loading="lazy" alt=""><b>Overdrive and Bit Depth</b><span>What happens to the waveform</span></button>
+    <button type="button" class="uishot"><img src="img/ui/reverb.png" width="640" height="480" loading="lazy" alt=""><b>Reverb and Delay</b><span>The room fills up, the echoes fade</span></button>
+    <button type="button" class="uishot"><img src="img/ui/start.png" width="640" height="480" loading="lazy" alt=""><b>Sample Start and End</b><span>The selected part, plus a close-up of the edge</span></button>
+    <button type="button" class="uishot"><img src="img/ui/attack.png" width="640" height="480" loading="lazy" alt=""><b>Attack and Decay</b><span>The envelope drawn over the sample</span></button>
+    <button type="button" class="uishot"><img src="img/ui/slice.png" width="640" height="480" loading="lazy" alt=""><b>Slice and Gate</b><span>The slice you hear, inside the whole sample</span></button>
+    <button type="button" class="uishot"><img src="img/ui/repeat.png" width="640" height="480" loading="lazy" alt=""><b>Repeat</b><span>The list shows what comes next</span></button>
+    <button type="button" class="uishot"><img src="img/ui/move.png" width="640" height="480" loading="lazy" alt=""><b>Move and Micromove</b><span>How far the step sits off the grid</span></button>
+    <button type="button" class="uishot"><img src="img/ui/tempo.png" width="640" height="480" loading="lazy" alt=""><b>Tempo and Swing</b><span>Swing you can see</span></button>
+    <button type="button" class="uishot"><img src="img/ui/random.png" width="640" height="480" loading="lazy" alt=""><b>Randomize</b><span>Amount and type side by side</span></button>
+  </div>
+  <dialog class="uibig" id="uiBig" aria-label="Display, enlarged"><img width="640" height="480" alt=""><div><span><b></b><span></span></span><button class="btn small" type="button" data-d="-1" aria-label="Previous">←</button><button class="btn small" type="button" data-d="1" aria-label="Next">→</button><button class="btn small" type="button" data-d="0">Close</button></div></dialog>
+  <div class="cols duo">
+    <div class="scope" id="fixLab">
+      <div class="scope-head"><h3>Fixed sample tracks</h3></div>
+      <div class="seg" role="group" aria-label="Track engine"><button type="button" data-fix="0" aria-pressed="false">Normal</button><button type="button" data-fix="1" aria-pressed="true">Fixed</button></div>
+      <div class="fixsteps" id="fixSteps" role="group" aria-label="Steps, choose the held step"></div>
+      <div class="knobrow" id="fixKnob"><div><strong id="fixVal"></strong><p class="knobhint" id="fixText"></p></div></div>
+      <p class="desc">Set a sample track to <em>Fixed</em> under <em>Engines</em>: the track plays one sample. Change it on any step and every step follows; new steps get it too. If the track holds several samples, the menu lists them with their counts, like <em>Fixed Kick01 (12)</em>.</p>
+    </div>
+    <div class="scope">
+      <div class="scope-head"><h3>Norns Mode</h3></div>
+      <img class="photo" src="img/norns.jpg" width="1280" height="720" loading="lazy" alt="Polyend Play connected to a monome norns: the pads light up in a pattern while the norns shows the circles of the script Bloom">
+      <p class="desc">Use the Play as grid and knobs for monome norns: menu <em>envyu &gt; Norns Mode</em> on the Play, plus the mod <a href="https://github.com/envyuu/play-norns" rel="noopener">play-norns</a> on the norns. Every script works: pads are the grid, the knobs control the script's parameters.</p>
+    </div>
+  </div>
   <div class="newcards">
-    <article><h3>Fixed sample tracks</h3><p>Set a sample track to <em>Fixed</em> under <em>Engines</em>: the track plays one sample. Change it on any step and every step follows; new steps get it too. If the track holds several samples, the menu lists them with their counts, like <em>Fixed Kick01 (12)</em>.</p></article>
-    <article><h3>Granular</h3><p>Set a sample track to <em>Granular</em> under <em>Engines</em> and the sample turns into a cloud of small grains. In View the track shows its own page: one knob, one parameter, and the cloud with every grain as a dot. The two left buttons switch between CLOUD and SOUND. Steps choose where in the sample and which note; filter and volume belong to the whole track, and a held step can lock its own sound values. Hold <kbd>Shift</kbd> and turn a field to let an LFO move it.</p></article>
-    <article><h3>Filter types</h3><p>On the filter page, turn the encoder to pick a filter for the track: <em>Classic 12dB</em> (the original), <em>Steep 24dB</em>, <em>Ladder</em>, <em>Band / Notch</em>, <em>MS-20</em> or <em>Vowel</em>.</p></article>
-    <article><h3>New knob pages</h3><p>On audio tracks, each knob pair shows both parameters with a large value and a picture of what it does: stereo position, filter curve, room, echoes or waveform. MIDI tracks keep the original pages.</p></article>
     <article><h3>Menu in tabs</h3><p>The main menu now has four tabs: Menu, Engines, USB and envyu. Switch them with the two buttons left of the display.</p></article>
-    <article><h3>Norns Mode</h3><p>Use the Play as grid and knobs for monome norns: menu <em>envyu &gt; Norns Mode</em> on the Play, plus the mod <a href="https://github.com/envyuu/play-norns" rel="noopener">play-norns</a> on the norns. Every script works: pads are the grid, the knobs control the script's parameters.</p></article>
     <article><h3>Cold start fix</h3><p>USB is available right after switching the Play on.</p></article>
   </div>
 </section>
@@ -370,7 +451,7 @@ python3 tools/play_upload.py update New.ppf</code></pre>
 
 <footer class="end">
   <p><strong>play-envyu</strong> · MIT licensed code · <a href="https://github.com/envyuu/play-envyu" rel="noopener">Source on GitHub</a></p>
-  <p>Unofficial. “Polyend” and “Play” are used only to say which hardware this is for. The license covers this project's code, not Polyend's firmware. Reverse engineering and much of the code were done with heavy use of AI assistance and tested on real hardware by the maintainer. Sounds on this page are browser simulations, not recordings of the device. The displays are drawn by this page and approximate the device; they are not screenshots. This page uses no cookies and no external fonts. It counts visits and patcher steps (patched, downloaded, USB update ok or failed) with <a href="https://www.goatcounter.com/help/privacy" rel="noopener">GoatCounter</a>: no cookies, no IP addresses stored, no personal data, and nothing about your device or files.</p>
+  <p>Unofficial. “Polyend” and “Play” are used only to say which hardware this is for. The license covers this project's code, not Polyend's firmware. Reverse engineering and much of the code were done with heavy use of AI assistance and tested on real hardware by the maintainer. Sounds on this page are made in your browser, not recorded from the device. The drum synth and the filter types run the mod's own code (Classic is a stand-in for the original filter); the rest is simulated. The interactive displays are drawn by this page and approximate the device. The displays in the gallery are rendered from the mod's own drawing code. This page uses no cookies and no external fonts. It counts visits and patcher steps (patched, downloaded, USB update ok or failed) with <a href="https://www.goatcounter.com/help/privacy" rel="noopener">GoatCounter</a>: no cookies, no IP addresses stored, no personal data, and nothing about your device or files.</p>
 </footer>
 <script src="stats.js?v=1"></script>
 <script src="display.js?v=8"></script>
@@ -380,5 +461,11 @@ python3 tools/play_upload.py update New.ppf</code></pre>
 <script src="patcher.js?v=10"></script>
 <script src="slicer.js?v=1"></script>
 <script src="usb.js?v=2"></script>
+<script src="labs.js?v=1"></script>
+<script src="lab-ds.js?v=1"></script>
+<script src="lab-lfo.js?v=1"></script>
+<script src="lab-granular.js?v=1"></script>
+<script src="lab-filter.js?v=1"></script>
+<script src="lab-more.js?v=1"></script>
 </body>
 </html>
